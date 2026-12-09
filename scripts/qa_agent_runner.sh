@@ -133,8 +133,12 @@ provision_and_install() {
 
 complete_family_setup() {
   local pin="${1:-123456}"
-  adb shell am start -n "$MAIN" >/dev/null 2>&1
-  sleep 3
+  local top_check
+  top_check=$(adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
+  if ! echo "$top_check" | grep -q "FamilySetupActivity"; then
+    adb shell am start -n "$MAIN" >/dev/null 2>&1
+    sleep 3
+  fi
   local ui_xml
   ui_xml=$(dump_ui)
   CAPTURED_TOTP=$(printf '%s' "$ui_xml" | python3 -c "

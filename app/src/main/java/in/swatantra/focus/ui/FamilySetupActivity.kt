@@ -204,6 +204,22 @@ class FamilySetupActivity : Activity() {
         root.addView(confirmPinField)
         root.addView(totpCard)
         root.addView(saveButton)
+        if (isReSetup) {
+            val cancelButton = Button(this).apply {
+                text = "CANCEL RE-SETUP (KEEP CURRENT PIN)"
+                textSize = 13f
+                setBackgroundColor(Color.parseColor("#334155"))
+                setTextColor(Color.WHITE)
+                setPadding(24, 22, 24, 22)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 14, 0, 0) }
+                layoutParams = lp
+                setOnClickListener { finish() }
+            }
+            root.addView(cancelButton)
+        }
         scroll.addView(root)
         setContentView(scroll)
     }
@@ -232,9 +248,6 @@ class FamilySetupActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        // Allow parent to back out ONLY during explicit re-setup so existing credentials remain intact
-        if (intent?.getBooleanExtra(EXTRA_RE_SETUP, false) == true) {
-            finish()
-        }
+        // Prevent skipping family lock setup or exiting on keyboard-dismiss back key
     }
 }

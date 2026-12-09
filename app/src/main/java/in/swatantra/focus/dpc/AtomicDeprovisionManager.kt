@@ -3,11 +3,13 @@ package `in`.swatantra.focus.dpc
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.UserManager
 import `in`.swatantra.focus.classifier.releaseMissionLockAdultAndAntiBypassShield
 import `in`.swatantra.focus.ledger.MonotonicDualClockLedger
+import `in`.swatantra.focus.network.SafeStudyDnsVpnService
+import `in`.swatantra.focus.watchdog.SwatantraWatchdogService
 
 class AtomicDeprovisionManager(context: Context) {
     private val deContext = context.createDeviceProtectedStorageContext()
@@ -23,9 +25,15 @@ class AtomicDeprovisionManager(context: Context) {
     fun isDeprovisionPending(): Boolean = prefs.getBoolean("DEPROVISION_IN_PROGRESS", false)
 
     fun emergencyLiftLockdownKeepDeviceOwner() {
-        if (!dpm.isDeviceOwnerApp(deContext.packageName)) return
+        deContext.getSharedPreferences("dynamic_study_whitelist_de", Context.MODE_PRIVATE)
+            .edit().putBoolean("mission_lock_active", false).commit()
+        if (dpm == null || !dpm.isDeviceOwnerApp(deContext.packageName)) return
         runCatching { dpm.setLockTaskPackages(admin, emptyArray()) }
         runCatching { dpm.clearPackagePersistentPreferredActivities(admin, deContext.packageName) }
+        releaseMissionLockAdultAndAntiBypassShield(deContext)
+        runCatching {
+            deContext.stopService(Intent(deContext, SafeStudyDnsVpnService::class.java))
+        }
         val allPkgs = queryAllKnownPackages()
         runCatching { dpm.setPackagesSuspended(admin, allPkgs.toTypedArray(), false) }
         for (pkg in allPkgs) {
@@ -34,7 +42,7 @@ class AtomicDeprovisionManager(context: Context) {
     }
 
     fun executeAtomicDeprovision(): Result<Unit> = runCatching {
-        if (!dpm.isDeviceOwnerApp(deContext.packageName)) {
+        if (dpm == null || !dpm.isDeviceOwnerApp(deContext.packageName)) {
             prefs.edit().putBoolean("DEPROVISION_IN_PROGRESS", false).commit()
             return@runCatching
         }
@@ -61,10 +69,16 @@ class AtomicDeprovisionManager(context: Context) {
             }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { dpm.setUserControlDisabledPackages(admin, emptyList()) }
-        }
+        runCatching { dpm.setUserControlDisabledPackages(admin, emptyList()) }
         runCatching { dpm.setAlwaysOnVpnPackage(admin, null, false) }
+        runCatching {
+            deContext.startService(
+                Intent(deContext, SafeStudyDnsVpnService::class.java).apply {
+                    action = SafeStudyDnsVpnService.ACTION_STOP
+                }
+            )
+        }
+        runCatching { deContext.stopService(Intent(deContext, SafeStudyDnsVpnService::class.java)) }
         runCatching { dpm.clearPackagePersistentPreferredActivities(admin, deContext.packageName) }
         runCatching { dpm.setPermittedAccessibilityServices(admin, null) }
         runCatching { dpm.setPermittedInputMethods(admin, null) }
@@ -103,12 +117,21 @@ class AtomicDeprovisionManager(context: Context) {
         // ── Mission-Lock-only: release adult-content ban + anti-bypass shield BEFORE clearDeviceOwnerApp ──
         releaseMissionLockAdultAndAntiBypassShield(deContext)
 
-        // Reset entertainment tracking state
-        runCatching { MonotonicDualClockLedger(deContext).resetEntertainmentState() }
+        // Reset entertainment tracking state cleanly and close ledger DB handle
+        runCatching { MonotonicDualClockLedger(deContext).use { it.resetEntertainmentState() } }
 
         @Suppress("DEPRECATION")
         dpm.clearDeviceOwnerApp(deContext.packageName)
         prefs.edit().putBoolean("DEPROVISION_IN_PROGRESS", false).commit()
+
+        // Stop WatchdogService cleanly once Device Owner has been relinquished
+        runCatching {
+            deContext.startService(
+                Intent(deContext, SwatantraWatchdogService::class.java).apply {
+                    action = "in.swatantra.focus.ACTION_STOP_WATCHDOG"
+                }
+            )
+        }
     }
 
     private fun queryAllKnownPackages(): List<String> {

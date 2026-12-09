@@ -20,16 +20,21 @@ class FastOtaUpdater(context: Context) {
 
     @Synchronized
     fun installVerifiedOtaApk(apkFile: File, expectedSha256Hex: String): Result<Unit> = runCatching {
-        require(apkFile.exists() && apkFile.length() > 0L) { "OTA APK missing or empty" }
+        require(apkFile.exists() && apkFile.isFile && apkFile.length() > 0L) { "OTA APK missing or empty" }
+        require(dpm != null && dpm.isDeviceOwnerApp(deContext.packageName)) {
+            "Device Owner required for silent verified OTA"
+        }
 
         val actualSha256 = sha256Hex(apkFile)
-        require(actualSha256.equals(expectedSha256Hex, ignoreCase = true)) {
+        val cleanExpected = expectedSha256Hex.trim().lowercase()
+        require(MessageDigest.isEqual(actualSha256.toByteArray(Charsets.UTF_8), cleanExpected.toByteArray(Charsets.UTF_8))) {
             "OTA SHA-256 mismatch: expected=$expectedSha256Hex actual=$actualSha256"
         }
 
         val pm = deContext.packageManager
         val archiveFlags = PackageManager.GET_SIGNING_CERTIFICATES
-        val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, archiveFlags)
+        val canonicalApkPath = apkFile.canonicalPath
+        val archiveInfo = pm.getPackageArchiveInfo(canonicalApkPath, archiveFlags)
             ?: error("Corrupt APK archive")
         require(archiveInfo.packageName == deContext.packageName) { "Package mismatch" }
 
@@ -38,9 +43,14 @@ class FastOtaUpdater(context: Context) {
             "Downgrade attack blocked"
         }
 
-        val currentSig = currentInfo.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
-        val archiveSig = archiveInfo.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
-        require(currentSig != null && archiveSig != null && currentSig.contentEquals(archiveSig)) {
+        val currentSigningInfo = currentInfo.signingInfo
+        val archiveSigningInfo = archiveInfo.signingInfo
+        require(archiveSigningInfo != null && !archiveSigningInfo.hasMultipleSigners()) {
+            "Untrusted multi-signer or unsigned OTA APK"
+        }
+        val currentSig = currentSigningInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()
+        val archiveSig = archiveSigningInfo.apkContentsSigners?.singleOrNull()?.toByteArray()
+        require(currentSig != null && archiveSig != null && MessageDigest.isEqual(currentSig, archiveSig)) {
             "APK signing certificate mismatch"
         }
 
@@ -54,21 +64,35 @@ class FastOtaUpdater(context: Context) {
         }
 
         val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
-            session.openWrite("swatantra_ota.apk", 0, apkFile.length()).use { out ->
-                apkFile.inputStream().use { input -> input.copyTo(out, bufferSize = 65536) }
-                session.fsync(out)
-            }
+        var committed = false
+        try {
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("swatantra_ota.apk", 0, apkFile.length()).use { out ->
+                    apkFile.inputStream().use { input -> input.copyTo(out, bufferSize = 65536) }
+                    session.fsync(out)
+                }
 
-            dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
-            val callbackIntent = Intent(deContext, SwatantraAdminReceiver::class.java).apply {
-                action = "in.swatantra.focus.ACTION_OTA_STATUS"
+                runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS) }
+                val callbackIntent = Intent(deContext, SwatantraAdminReceiver::class.java).apply {
+                    action = "in.swatantra.focus.ACTION_OTA_STATUS"
+                    setPackage(deContext.packageName)
+                }
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val pendingIntent = PendingIntent.getBroadcast(
+                    deContext, sessionId, callbackIntent, flags
+                )
+                session.commit(pendingIntent.intentSender)
+                committed = true
             }
-            val pendingIntent = PendingIntent.getBroadcast(
-                deContext, sessionId, callbackIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            )
-            session.commit(pendingIntent.intentSender)
+        } finally {
+            if (!committed) {
+                runCatching { installer.abandonSession(sessionId) }
+                runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS) }
+            }
         }
     }
 

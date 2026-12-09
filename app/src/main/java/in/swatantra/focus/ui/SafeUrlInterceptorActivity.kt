@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 class SafeUrlInterceptorActivity : Activity() {
@@ -18,6 +19,11 @@ class SafeUrlInterceptorActivity : Activity() {
             MainActivity.KEY_ACTIVE_DIRECTIVE,
             MainActivity.UNIVERSAL_IF_THEN_DIRECTIVES[0]
         ) ?: MainActivity.UNIVERSAL_IF_THEN_DIRECTIVES[0]
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0B0F17"))
+            isFillViewport = true
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -74,6 +80,7 @@ class SafeUrlInterceptorActivity : Activity() {
         root.addView(directiveCard)
         root.addView(subtitle)
         root.addView(returnButton)
-        setContentView(root)
+        scroll.addView(root)
+        setContentView(scroll)
     }
 }

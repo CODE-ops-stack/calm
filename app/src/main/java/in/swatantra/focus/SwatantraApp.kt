@@ -5,7 +5,6 @@ import android.app.admin.DevicePolicyManager
 import android.app.admin.FactoryResetProtectionPolicy
 import android.content.ComponentName
 import android.content.Context
-import android.os.Build
 import android.os.SystemClock
 import `in`.swatantra.focus.dpc.AtomicDeprovisionManager
 import `in`.swatantra.focus.dpc.SwatantraAdminReceiver
@@ -26,14 +25,14 @@ class SwatantraApp : Application() {
             runCatching {
                 val now = SystemClock.elapsedRealtime()
                 val firstCrash = prefs.getLong("first_crash_elapsed", 0L)
-                val count = if (now - firstCrash in 0..60_000L) {
+                val count = if (firstCrash > 0L && now - firstCrash in 0..60_000L) {
                     prefs.getInt("crash_count", 0) + 1
                 } else {
                     1
                 }
                 prefs.edit()
                     .putLong("first_crash_elapsed", if (count == 1) now else firstCrash)
-                    .putInt("crash_count", count)
+                    .putInt("crash_count", if (count >= 3) 0 else count)
                     .commit()
 
                 if (count >= 3) {
@@ -49,13 +48,11 @@ class SwatantraApp : Application() {
         val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
         if (!dpm.isDeviceOwnerApp(packageName)) return
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val openFrp = FactoryResetProtectionPolicy.Builder()
-                    .setFactoryResetProtectionEnabled(false)
-                    .build()
-                dpm.setFactoryResetProtectionPolicy(admin, openFrp)
-            }
+        runCatching {
+            val openFrp = FactoryResetProtectionPolicy.Builder()
+                .setFactoryResetProtectionEnabled(false)
+                .build()
+            dpm.setFactoryResetProtectionPolicy(admin, openFrp)
         }
 
         val deprovManager = AtomicDeprovisionManager(deContext)

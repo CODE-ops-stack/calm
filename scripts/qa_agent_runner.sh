@@ -160,14 +160,21 @@ print(m.group(1) if m else '')
 }
 
 dismiss_study_picker_if_present() {
-  sleep 2
-  local ui
-  ui=$(dump_ui)
-  if echo "$ui" | grep -q "CONFIRM STUDY APPS"; then
-    tap_text "Calculator" || tap_text "Files" || tap_text "Clock" || true
-    tap_text "CONFIRM STUDY APPS" || true
-    sleep 2
-  fi
+  for _ in {1..8}; do
+    local ui
+    ui=$(dump_ui)
+    if echo "$ui" | grep -qE "Select Study Apps for Lock Mode|CONFIRM STUDY APPS"; then
+      tap_text "Calculator" || tap_text "Files" || tap_text "Clock" || true
+      tap_text "CONFIRM STUDY APPS" || true
+      sleep 2
+      break
+    fi
+    if echo "$ui" | grep -q "SWATANTRA // ON A MISSION"; then
+      sleep 1
+    else
+      sleep 1
+    fi
+  done
 }
 
 check_crashes_and_anr() {
@@ -189,8 +196,15 @@ complete_family_setup "123456"
 case "$ROLE" in
   lock_and_apps)
     # 1. Beginning Study App Picker: confirm it appears automatically after Family Setup
-    sleep 2
-    if dump_ui | grep -q "Select Study Apps for Lock Mode"; then
+    PICKER_FOUND=0
+    for _ in {1..8}; do
+      if dump_ui | grep -q "Select Study Apps for Lock Mode"; then
+        PICKER_FOUND=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$PICKER_FOUND" -eq 1 ]; then
       pass "Beginning Study App Picker automatically appeared after Family Setup"
       tap_text "Calculator" || tap_text "Files" || tap_text "Clock" || true
       if tap_text "CONFIRM STUDY APPS"; then
@@ -245,9 +259,25 @@ case "$ROLE" in
       fail "PRIORITY CHANNEL tile not found"
     fi
 
-    # 6. Ensure Command Deck is foreground and engage Mission Lock
+    # 6. Ensure Command Deck is foreground, verify Entertainment Cap cycle (< 1h), and engage Mission Lock
     adb shell am start -n "$MAIN" >/dev/null 2>&1
     sleep 2
+    if tap_text "ENTERTAINMENT CAP"; then
+      sleep 1
+      dump_ui | grep -q "ENTERTAINMENT CAP: 15 MIN" \
+        && pass "Entertainment Cap cycled 0 -> 15 MIN (< 1 hour limit)" \
+        || fail "Entertainment Cap did not cycle to 15 MIN"
+      tap_text "ENTERTAINMENT CAP" || true
+      tap_text "ENTERTAINMENT CAP" || true
+      tap_text "ENTERTAINMENT CAP" || true
+      sleep 1
+      dump_ui | grep -q "ENTERTAINMENT CAP: 0 MIN" \
+        && pass "Entertainment Cap cycled back cleanly to 0 MIN (Fully Blocked)" \
+        || fail "Entertainment Cap failed to cycle back to 0 MIN"
+    else
+      fail "ENTERTAINMENT CAP tile not found"
+    fi
+
     if tap_text "ENGAGE MISSION LOCK"; then
       sleep 3
       LOCK_STATE=$(adb shell dumpsys activity activities | grep -Ei "LockTask|mLockTask" | head -n 3 || true)
@@ -277,8 +307,10 @@ case "$ROLE" in
       fail "ENGAGE MISSION LOCK button not found"
     fi
 
-    # 7. Verify [UNINSTALL SWATANTRA] button is strictly GONE when locked
-    ! dump_ui | grep -q "UNINSTALL SWATANTRA" && pass "UNINSTALL SWATANTRA tile properly hidden during active Mission Lock" || fail "UNINSTALL tile leaked during lock"
+    # 7. Verify [UNINSTALL SWATANTRA] & [ENTERTAINMENT CAP] tiles are strictly GONE when locked
+    LOCKED_UI=$(dump_ui)
+    ! echo "$LOCKED_UI" | grep -q "UNINSTALL SWATANTRA" && pass "UNINSTALL SWATANTRA tile properly hidden during active Mission Lock" || fail "UNINSTALL tile leaked during lock"
+    ! echo "$LOCKED_UI" | grep -q "ENTERTAINMENT CAP" && pass "ENTERTAINMENT CAP tile properly hidden during active Mission Lock" || fail "ENTERTAINMENT CAP tile leaked during lock"
 
     # 8. Escape resistance: HOME + RECENTS + URL intercept
     adb shell input keyevent 3 || true
@@ -516,8 +548,15 @@ print(f'{code:06d}')
     # Fresh install is already done by provision_and_install above.
     # Family setup is already completed by complete_family_setup above.
     # 1a. Beginning Study App Picker must auto-appear after first setup
-    sleep 2
-    if dump_ui | grep -q "Select Study Apps for Lock Mode"; then
+    P1_PICKER_FOUND=0
+    for _ in {1..8}; do
+      if dump_ui | grep -q "Select Study Apps for Lock Mode"; then
+        P1_PICKER_FOUND=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$P1_PICKER_FOUND" -eq 1 ]; then
       pass "P1: Beginning Study App Picker auto-appeared for new student"
       # Pick an app (Calculator is always present on AOSP emulators)
       tap_text "Calculator" || true

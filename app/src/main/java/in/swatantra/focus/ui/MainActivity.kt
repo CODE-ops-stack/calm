@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
@@ -22,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import `in`.swatantra.focus.classifier.FourBucketClassifier
+import `in`.swatantra.focus.classifier.StrictPlayStoreAppVerifier
 import `in`.swatantra.focus.classifier.applyMissionLockAdultAndAntiBypassShield
 import `in`.swatantra.focus.classifier.clampEntertainmentLimitMinutes
 import `in`.swatantra.focus.dpc.AtomicDeprovisionManager
@@ -29,6 +31,7 @@ import `in`.swatantra.focus.dpc.ParentTotpAuthenticator
 import `in`.swatantra.focus.dpc.SwatantraAdminReceiver
 import `in`.swatantra.focus.ledger.MonotonicDualClockLedger
 import `in`.swatantra.focus.watchdog.SwatantraWatchdogService
+import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -61,16 +64,17 @@ class MainActivity : Activity() {
     private lateinit var uninstallTile: Button
     private lateinit var entertainmentCapTile: Button
 
+    private fun runOnBg(task: () -> Unit) {
+        if (isDestroyed || bgExecutor.isShutdown) return
+        runCatching { bgExecutor.execute(task) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        hasAutoPromptedStudyPicker = savedInstanceState?.getBoolean("has_auto_prompted_picker", false) ?: false
         val deContext = createDeviceProtectedStorageContext()
         runCatching {
             deContext.startForegroundService(Intent(deContext, SwatantraWatchdogService::class.java))
-        }
-
-        val callPrefs = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
-        if (!callPrefs.getBoolean("family_numbers_locked", false)) {
-            startActivity(Intent(this, FamilySetupActivity::class.java))
         }
 
         val scroll = ScrollView(this).apply {
@@ -112,19 +116,6 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, 20) }
             layoutParams = lp
-        }
-
-        bgExecutor.execute {
-            val (studyMs, callMs) = runCatching {
-                MonotonicDualClockLedger(deContext)
-                    .recordHeartbeatTick(isStudying = false, isOnNonWhitelistedCall = false, verifiedTlsOrGnssTimeMs = null)
-            }.getOrDefault(Pair(0L, 0L))
-            val studyMins = studyMs / 60_000L
-            val callMins = callMs / 60_000L
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                telemetryBanner.text = "TELEMETRY \u2022 SORTIE LOGGED: ${studyMins}m | COMMS SHIELD: ${callMins}m / 60m (112 IMMUNE)"
-            }
         }
 
         val directivePrefs = deContext.getSharedPreferences(PREFS_DIRECTIVES, Context.MODE_PRIVATE)
@@ -231,11 +222,9 @@ class MainActivity : Activity() {
 
         val wifiSettingsTile = createTile("[COMMS & UPLINK] \u2022 Safe Wi-Fi & Network Panel", "#1E293B") {
             runCatching {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
-                } else {
-                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
-                }
+                startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+            }.onFailure {
+                runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
             }
         }
 
@@ -296,16 +285,46 @@ class MainActivity : Activity() {
         refreshLockStateVisibility(deContext)
     }
 
+    private fun refreshTelemetryBanner(deContext: Context) {
+        runOnBg {
+            val (studyMs, callMs) = runCatching {
+                MonotonicDualClockLedger(deContext).use { ledger ->
+                    ledger.recordHeartbeatTick(
+                        isStudying = false,
+                        isOnNonWhitelistedCall = false,
+                        verifiedTlsOrGnssTimeMs = null
+                    )
+                }
+            }.getOrDefault(Pair(0L, 0L))
+            val studyMins = studyMs / 60_000L
+            val callMins = callMs / 60_000L
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                telemetryBanner.text = "TELEMETRY \u2022 SORTIE LOGGED: ${studyMins}m | COMMS SHIELD: ${callMins}m / 60m (112 IMMUNE)"
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("has_auto_prompted_picker", hasAutoPromptedStudyPicker)
+    }
+
     override fun onResume() {
         super.onResume()
         val deContext = createDeviceProtectedStorageContext()
         refreshStatusBanner(deContext)
         refreshLockStateVisibility(deContext)
+        refreshTelemetryBanner(deContext)
 
         val callPrefs = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
         val familyLocked = callPrefs.getBoolean("family_numbers_locked", false)
         if (!familyLocked) {
-            startActivity(Intent(this, FamilySetupActivity::class.java))
+            startActivity(
+                Intent(this, FamilySetupActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            )
             return
         }
 
@@ -316,7 +335,7 @@ class MainActivity : Activity() {
         val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
         // CRITICAL: Only call startLockTask() when Device Owner is truly active!
         if (dpm?.isDeviceOwnerApp(deContext.packageName) == true && isLocked) {
-            bgExecutor.execute {
+            runOnBg {
                 applyMissionLockAdultAndAntiBypassShield(deContext)
             }
             runCatching { startLockTask() }
@@ -356,14 +375,20 @@ class MainActivity : Activity() {
     }
 
     private fun refreshLockStateVisibility(deContext: Context) {
-        val isLocked = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
-            .getBoolean(KEY_MISSION_LOCK_ACTIVE, false)
+        val studyPrefs = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
+        val isLocked = studyPrefs.getBoolean(KEY_MISSION_LOCK_ACTIVE, false)
         // Hide tiles that must not be accessible during active Mission Lock
         uninstallTile.visibility = if (isLocked) View.GONE else View.VISIBLE
         entertainmentCapTile.visibility = if (isLocked) View.GONE else View.VISIBLE
+        val cap = clampEntertainmentLimitMinutes(studyPrefs.getInt(KEY_ENTERTAINMENT_CAP, 0))
+        entertainmentCapTile.text = if (cap == 0) {
+            "[ENTERTAINMENT CAP: 0 MIN (Fully Blocked)]"
+        } else {
+            "[ENTERTAINMENT CAP: $cap MIN / day]"
+        }
     }
 
-    private fun isEligibleStudyCandidate(pkg: String, pm: PackageManager): Boolean {
+    private fun isEligibleStudyCandidate(pkg: String, pm: PackageManager, label: String = ""): Boolean {
         if (pkg == packageName) return false
 
         val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://www.example.com")).apply {
@@ -380,10 +405,20 @@ class MainActivity : Activity() {
         if (isVpn) return false
 
         val pkgLower = pkg.lowercase()
+        val labelLower = label.lowercase()
         if (pkgLower.contains("browser") || pkgLower.contains("vpn") || pkgLower.contains("proxy") ||
             pkgLower.contains("chrome") || pkgLower.contains("firefox") || pkgLower.contains("opera") ||
             pkgLower.contains("brave") || pkgLower.contains("ucbrowser")
         ) {
+            return false
+        }
+
+        if (pkg in StrictPlayStoreAppVerifier.curatedStudyPackages) return true
+
+        val category = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(-1)
+        if (category in StrictPlayStoreAppVerifier.blacklistedCategories) return false
+
+        if (StrictPlayStoreAppVerifier.entertainmentTokens.any { pkgLower.contains(it) || labelLower.contains(it) }) {
             return false
         }
         return true
@@ -391,7 +426,7 @@ class MainActivity : Activity() {
 
     private fun showStudyAppSelector(deContext: Context, engageLockAfterSave: Boolean) {
         Toast.makeText(this, "Scanning installed apps...", Toast.LENGTH_SHORT).show()
-        bgExecutor.execute {
+        runOnBg {
             val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
             }
@@ -402,8 +437,8 @@ class MainActivity : Activity() {
             val candidates = resolved
                 .mapNotNull { info ->
                     val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                    if (!isEligibleStudyCandidate(pkg, packageManager)) return@mapNotNull null
                     val label = runCatching { info.loadLabel(packageManager).toString() }.getOrDefault(pkg)
+                    if (!isEligibleStudyCandidate(pkg, packageManager, label)) return@mapNotNull null
                     pkg to label
                 }
                 .distinctBy { it.first }
@@ -439,7 +474,7 @@ class MainActivity : Activity() {
                         .setCustomTitle(titleView)
                         .setMessage("No additional study apps found.\nCheck the study apps you want to keep available during Mission Lock.")
                         .setPositiveButton("CONFIRM STUDY APPS") { _, _ ->
-                            bgExecutor.execute {
+                            runOnBg {
                                 studyPrefs.edit()
                                     .putStringSet(KEY_STUDY_PKGS, emptySet())
                                     .putBoolean(KEY_STUDY_CONFIGURED, true)
@@ -468,7 +503,7 @@ class MainActivity : Activity() {
                             .filter { checked[it] }
                             .map { candidates[it].first }
                             .toSet()
-                        bgExecutor.execute {
+                        runOnBg {
                             studyPrefs.edit()
                                 .putStringSet(KEY_STUDY_PKGS, chosen)
                                 .putBoolean(KEY_STUDY_CONFIGURED, true)
@@ -477,15 +512,22 @@ class MainActivity : Activity() {
                             val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
                             val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
                             if (dpm?.isDeviceOwnerApp(packageName) == true) {
-                                val lockAllowed = (chosen + setOf(
-                                    packageName,
-                                    "com.android.server.telecom",
-                                    "com.google.android.dialer",
-                                    "com.samsung.android.incallui",
-                                    "com.android.vending"
-                                )).distinct().toTypedArray()
+                                val classifier = FourBucketClassifier(deContext)
+                                val isLockedNow = studyPrefs.getBoolean(KEY_MISSION_LOCK_ACTIVE, false)
+                                val lockAllowed = classifier.buildLockTaskAllowlist(chosen)
                                 runCatching { dpm.setLockTaskPackages(admin, lockAllowed) }
                                 runCatching { dpm.setPackagesSuspended(admin, (chosen + packageName).toTypedArray(), false) }
+                                if (isLockedNow) {
+                                    // Re-suspend any unchecked apps and refresh entertainment package list
+                                    val updatedEnt = classifier.getEntertainmentPackagesToSuspend(chosen)
+                                    deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
+                                        .edit().putStringSet("entertainment_pkgs_to_suspend", updatedEnt.toSet()).commit()
+                                    val exhausted = MonotonicDualClockLedger(deContext).use { it.isEntertainmentExhausted() }
+                                    val allowedEnt = if (exhausted) emptySet() else updatedEnt.filterNot {
+                                        classifier.isAlwaysBlockedBrowserOrVpn(it)
+                                    }.toSet()
+                                    runCatching { classifier.enforceFocusPolicy(chosen + "com.android.vending", allowedEnt) }
+                                }
                             }
 
                             runOnUiThread innerUi@{
@@ -515,7 +557,7 @@ class MainActivity : Activity() {
         val chosenStudySet = studyPrefs.getStringSet(KEY_STUDY_PKGS, emptySet()) ?: emptySet()
         subHeader.text = "ENGAGING MISSION LOCK..."
 
-        bgExecutor.execute {
+        runOnBg {
             val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
             val isDeviceOwner = dpm?.isDeviceOwnerApp(deContext.packageName) == true
 
@@ -523,34 +565,35 @@ class MainActivity : Activity() {
                 // ── Mission-Lock-only adult-content ban + anti-bypass shield (applied FIRST) ──
                 applyMissionLockAdultAndAntiBypassShield(deContext)
 
-                val studySet = chosenStudySet + setOf("com.android.vending")
-                runCatching { FourBucketClassifier(deContext).enforceFocusPolicy(studySet, emptySet()) }
-                studyPrefs.edit().putBoolean(KEY_MISSION_LOCK_ACTIVE, true).commit()
+                val classifier = FourBucketClassifier(deContext)
+                // Always persist safe suspendable entertainment packages list (strictly excluding core/WebView/IME/Dialer)
+                val entertainmentPkgs = classifier.getEntertainmentPackagesToSuspend(chosenStudySet)
+                deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
+                    .edit().putStringSet("entertainment_pkgs_to_suspend", entertainmentPkgs.toSet()).commit()
 
                 // ── Lock entertainment cap into the ledger ──
                 val capMinutes = clampEntertainmentLimitMinutes(
                     studyPrefs.getInt(KEY_ENTERTAINMENT_CAP, 0)
                 )
-                val ledger = MonotonicDualClockLedger(deContext)
-                ledger.setEntertainmentDailyLimitMinutes(capMinutes)
+                val exhausted = MonotonicDualClockLedger(deContext).use { ledger ->
+                    ledger.setEntertainmentDailyLimitMinutes(capMinutes)
+                    ledger.isEntertainmentExhausted()
+                }
 
-                // ── Immediately suspend entertainment pkgs if budget exhausted ──
-                if (ledger.isEntertainmentExhausted()) {
+                // Allow non-browser/non-VPN entertainment packages ONLY while sub-1h budget remains > 0
+                val allowedEntertainment = if (exhausted) {
+                    emptySet()
+                } else {
+                    entertainmentPkgs.filterNot { classifier.isAlwaysBlockedBrowserOrVpn(it) }.toSet()
+                }
+
+                val studySet = chosenStudySet + setOf("com.android.vending")
+                runCatching { classifier.enforceFocusPolicy(studySet, allowedEntertainment) }
+                studyPrefs.edit().putBoolean(KEY_MISSION_LOCK_ACTIVE, true).commit()
+
+                // ── Immediately suspend entertainment pkgs if budget exhausted (e.g. 0 min default) ──
+                if (exhausted && entertainmentPkgs.isNotEmpty()) {
                     val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
-                    val entertainmentPkgs = deContext.packageManager
-                        .getInstalledPackages(0)
-                        .map { it.packageName }
-                        .filter { pkg ->
-                            pkg !in chosenStudySet &&
-                            pkg != packageName &&
-                            !pkg.startsWith("com.android.") &&
-                            !pkg.startsWith("android") &&
-                            !pkg.startsWith("com.google.android.gms") &&
-                            !pkg.startsWith("com.google.android.gsf")
-                        }
-                    // Store for watchdog to re-apply each heartbeat
-                    deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
-                        .edit().putStringSet("entertainment_pkgs_to_suspend", entertainmentPkgs.toSet()).commit()
                     runCatching {
                         dpm?.setPackagesSuspended(admin, entertainmentPkgs.toTypedArray(), true)
                     }
@@ -754,52 +797,86 @@ class MainActivity : Activity() {
         fun onParentVerified() {
             runCatching { activeDialog?.dismiss() }
             activeDialog = null
+            callPrefs.edit()
+                .remove("auth_fail_count")
+                .remove("auth_lockout_until_elapsed")
+                .apply()
 
             if (isResetOnly) {
-                clearFamilyCredentialsForReSetup()
+                // Keep existing credentials active until parent saves new values in FamilySetupActivity
                 Toast.makeText(this, "Verified. Enter your new family numbers & PIN.", Toast.LENGTH_SHORT).show()
-                startActivity(Intent(this, FamilySetupActivity::class.java))
-            } else if (isUninstall) {
-                studyPrefs.edit()
-                    .putBoolean(KEY_MISSION_LOCK_ACTIVE, false)
-                    .putBoolean(KEY_STUDY_CONFIGURED, false)
-                    .commit()
-                clearFamilyCredentialsForReSetup()
-                runCatching { stopLockTask() }
-                bgExecutor.execute {
-                    AtomicDeprovisionManager(deContext).executeAtomicDeprovision()
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        refreshStatusBanner(deContext)
-                        refreshLockStateVisibility(deContext)
-                        launchSystemUninstall()
+                startActivity(
+                    Intent(this, FamilySetupActivity::class.java).apply {
+                        putExtra(FamilySetupActivity.EXTRA_RE_SETUP, true)
                     }
-                }
+                )
             } else {
-                studyPrefs.edit()
-                    .putBoolean(KEY_MISSION_LOCK_ACTIVE, false)
-                    .putBoolean(KEY_STUDY_CONFIGURED, false)
-                    .commit()
-                clearFamilyCredentialsForReSetup()
                 runCatching { stopLockTask() }
-                bgExecutor.execute {
-                    AtomicDeprovisionManager(deContext).executeAtomicDeprovision()
+                runOnBg {
+                    val deprovResult = AtomicDeprovisionManager(deContext).executeAtomicDeprovision()
+                    val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
+                    val stillDeviceOwner = dpm?.isDeviceOwnerApp(deContext.packageName) == true
+                    if (deprovResult.isSuccess || !stillDeviceOwner) {
+                        studyPrefs.edit()
+                            .putBoolean(KEY_MISSION_LOCK_ACTIVE, false)
+                            .putBoolean(KEY_STUDY_CONFIGURED, false)
+                            .remove(KEY_ENTERTAINMENT_CAP)
+                            .commit()
+                        clearFamilyCredentialsForReSetup()
+                    }
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         refreshStatusBanner(deContext)
                         refreshLockStateVisibility(deContext)
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Phone unlocked & family lock reset. Reopen Swatantra anytime to set a new PIN & numbers.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        startActivity(Intent(this@MainActivity, FamilySetupActivity::class.java))
+                        if (stillDeviceOwner) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Deprovision incomplete; Device Owner still active.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else if (isUninstall) {
+                            launchSystemUninstall()
+                        } else {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Phone unlocked & family lock reset. Reopen Swatantra anytime to set a new PIN & numbers.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            startActivity(Intent(this@MainActivity, FamilySetupActivity::class.java))
+                        }
                     }
                 }
             }
         }
 
+        fun checkRateLimited(): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            val lockUntil = callPrefs.getLong("auth_lockout_until_elapsed", 0L)
+            return lockUntil > now && (lockUntil - now) <= 15_000L
+        }
+
+        fun recordAuthFailure() {
+            val fails = callPrefs.getInt("auth_fail_count", 0) + 1
+            val editor = callPrefs.edit()
+            if (fails >= 5) {
+                editor.putInt("auth_fail_count", 0)
+                editor.putLong("auth_lockout_until_elapsed", SystemClock.elapsedRealtime() + 15_000L)
+            } else {
+                editor.putInt("auth_fail_count", fails)
+            }
+            editor.apply()
+        }
+
+        fun constantTimeEqualsHex(a: String, b: String?): Boolean {
+            if (b == null) return false
+            return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+        }
+
         verifySixDigitButton.setOnClickListener {
+            if (checkRateLimited()) {
+                Toast.makeText(this, "Too many wrong attempts. Wait 15 seconds.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val entered = codeInput.text?.toString()?.trim().orEmpty()
             if (entered.length != 6 || !entered.all { it.isDigit() }) {
                 Toast.makeText(this, "Enter a valid 6-digit PIN or Authenticator code.", Toast.LENGTH_SHORT).show()
@@ -807,26 +884,32 @@ class MainActivity : Activity() {
                 return@setOnClickListener
             }
             val storedPinHash = callPrefs.getString("family_pin_sha256", null)
-            val pinMatches = storedPinHash != null && ParentTotpAuthenticator.sha256Hex(entered) == storedPinHash
+            val pinMatches = constantTimeEqualsHex(ParentTotpAuthenticator.sha256Hex(entered), storedPinHash)
             val storedTotpSecret = callPrefs.getString("parent_totp_secret", "").orEmpty()
             val totpMatches = ParentTotpAuthenticator.verifyTotpCode(storedTotpSecret, entered)
 
             if (pinMatches || totpMatches) {
                 onParentVerified()
             } else {
+                recordAuthFailure()
                 Toast.makeText(this, "Invalid Parent PIN or Authenticator code. Access denied.", Toast.LENGTH_SHORT).show()
                 codeInput.text?.clear()
             }
         }
 
         verifyRecoveryButton.setOnClickListener {
+            if (checkRateLimited()) {
+                Toast.makeText(this, "Too many wrong attempts. Wait 15 seconds.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val enteredRecovery = ParentTotpAuthenticator.normalizeRecoveryKey(recoveryInput.text?.toString().orEmpty())
             val storedRecoveryHash = callPrefs.getString("parent_recovery_sha256", null)
-            if (enteredRecovery.isNotEmpty() && storedRecoveryHash != null &&
-                ParentTotpAuthenticator.sha256Hex(enteredRecovery) == storedRecoveryHash
+            if (enteredRecovery.isNotEmpty() &&
+                constantTimeEqualsHex(ParentTotpAuthenticator.sha256Hex(enteredRecovery), storedRecoveryHash)
             ) {
                 onParentVerified()
             } else {
+                recordAuthFailure()
                 Toast.makeText(this, "Invalid Recovery Key. Access denied.", Toast.LENGTH_SHORT).show()
                 recoveryInput.text?.clear()
             }

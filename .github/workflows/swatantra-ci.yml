@@ -18,14 +18,23 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Run Unit Tests & Release Build Using Pre-Installed Android SDK
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Run Unit Tests, Lint & Release Build Using Pre-Installed Android SDK
         run: |
-          {
-            echo "ANDROID_HOME=$ANDROID_HOME"
-            yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
-            chmod +x ./gradlew
-            ./gradlew test assembleRelease --no-daemon --stacktrace
-          } > ci_build.log 2>&1
+          set -o pipefail
+          echo "ANDROID_HOME=$ANDROID_HOME" > ci_build.log
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
+          chmod +x ./gradlew
+          ./gradlew lintDebug test assembleRelease --no-daemon --stacktrace 2>&1 | tee -a ci_build.log
 
       - name: Prepare Email Summary Body
         if: always()

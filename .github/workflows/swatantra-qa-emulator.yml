@@ -40,6 +40,16 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Enable KVM for hardware-accelerated emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -50,7 +60,12 @@ jobs:
         run: |
           chmod +x ./gradlew scripts/qa_agent_runner.sh
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          ./gradlew test assembleRelease --no-daemon
+          for attempt in 1 2 3; do
+            ./gradlew test assembleRelease --no-daemon && break
+            echo "Gradle build attempt $attempt failed; retrying in 10s..."
+            sleep 10
+            [ "$attempt" -eq 3 ] && exit 1
+          done
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
           keytool -genkeypair -v -keystore /tmp/ci-ephemeral.jks -storepass ciqa1234 -keypass ciqa1234 -alias ciqa -keyalg RSA -keysize 2048 -validity 1 -dname "CN=SwatantraCI,O=Swatantra,C=IN"
           "$BUILD_TOOLS_DIR/zipalign" -v -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk /tmp/app-release-aligned.apk

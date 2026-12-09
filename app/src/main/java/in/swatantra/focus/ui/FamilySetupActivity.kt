@@ -17,6 +17,38 @@ import `in`.swatantra.focus.dpc.ParentTotpAuthenticator
 
 class FamilySetupActivity : Activity() {
 
+    companion object {
+        const val EXTRA_RE_SETUP = "extra_re_setup"
+        private const val KEY_SAVED_TOTP = "saved_totp_secret"
+        private const val KEY_SAVED_RECOVERY = "saved_recovery_key"
+        private const val ID_SLOT_1 = 91001
+        private const val ID_SLOT_2 = 91002
+        private const val ID_SLOT_3 = 91003
+        private const val ID_PIN = 91004
+        private const val ID_CONFIRM_PIN = 91005
+
+        fun normalizeIndianNumber(raw: String): String? {
+            val digits = raw.filter { it.isDigit() }
+            return when {
+                digits.length == 10 -> "+91$digits"
+                digits.length == 11 && digits.startsWith("0") -> "+91${digits.substring(1)}"
+                digits.length == 12 && digits.startsWith("91") -> "+$digits"
+                else -> null
+            }
+        }
+
+        /**
+         * Validates 1 to 3 raw slot strings. Returns null if any non-empty slot is malformed
+         * (prevents silent dropping of invalid slot 2 / slot 3 numbers) or count is outside 1..3.
+         */
+        fun validateFamilySlots(rawSlots: List<String>): List<String>? {
+            val nonEmpty = rawSlots.map { it.trim() }.filter { it.isNotEmpty() }
+            if (nonEmpty.isEmpty() || nonEmpty.size > 3) return null
+            val normalized = nonEmpty.map { normalizeIndianNumber(it) ?: return null }.distinct()
+            return if (normalized.size in 1..3) normalized else null
+        }
+    }
+
     private lateinit var generatedTotpSecret: String
     private lateinit var generatedRecoveryKey: String
 
@@ -24,13 +56,16 @@ class FamilySetupActivity : Activity() {
         super.onCreate(savedInstanceState)
         val deContext = createDeviceProtectedStorageContext()
         val callPrefs = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
-        if (callPrefs.getBoolean("family_numbers_locked", false)) {
+        val isReSetup = intent?.getBooleanExtra(EXTRA_RE_SETUP, false) == true
+        if (callPrefs.getBoolean("family_numbers_locked", false) && !isReSetup) {
             finish()
             return
         }
 
-        generatedTotpSecret = ParentTotpAuthenticator.generateBase32Secret(16)
-        generatedRecoveryKey = ParentTotpAuthenticator.generateRecoveryKey()
+        generatedTotpSecret = savedInstanceState?.getString(KEY_SAVED_TOTP)
+            ?: ParentTotpAuthenticator.generateBase32Secret(16)
+        generatedRecoveryKey = savedInstanceState?.getString(KEY_SAVED_RECOVERY)
+            ?: ParentTotpAuthenticator.generateRecoveryKey()
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#0B0F17"))
@@ -58,8 +93,9 @@ class FamilySetupActivity : Activity() {
             setPadding(0, 0, 0, 24)
         }
 
-        fun makeField(hintText: String, inputTypeFlags: Int, maxLen: Int): EditText {
+        fun makeField(viewId: Int, hintText: String, inputTypeFlags: Int, maxLen: Int): EditText {
             return EditText(this).apply {
+                id = viewId
                 hint = hintText
                 setHintTextColor(Color.parseColor("#64748B"))
                 setTextColor(Color.parseColor("#E2E8F0"))
@@ -75,16 +111,18 @@ class FamilySetupActivity : Activity() {
             }
         }
 
-        val slot1 = makeField("Family Slot 1 (10-digit mobile, required)", InputType.TYPE_CLASS_PHONE, 15)
-        val slot2 = makeField("Family Slot 2 (optional)", InputType.TYPE_CLASS_PHONE, 15)
-        val slot3 = makeField("Family Slot 3 (optional)", InputType.TYPE_CLASS_PHONE, 15)
+        val slot1 = makeField(ID_SLOT_1, "Family Slot 1 (10-digit mobile, required)", InputType.TYPE_CLASS_PHONE, 15)
+        val slot2 = makeField(ID_SLOT_2, "Family Slot 2 (optional)", InputType.TYPE_CLASS_PHONE, 15)
+        val slot3 = makeField(ID_SLOT_3, "Family Slot 3 (optional)", InputType.TYPE_CLASS_PHONE, 15)
 
         val pinField = makeField(
+            ID_PIN,
             "Set 6-Digit Parent Unlock PIN",
             InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
             6
         )
         val confirmPinField = makeField(
+            ID_CONFIRM_PIN,
             "Confirm 6-Digit Parent Unlock PIN",
             InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
             6
@@ -117,13 +155,11 @@ class FamilySetupActivity : Activity() {
         }
 
         saveButton.setOnClickListener {
-            val rawNumbers = listOf(slot1.text.toString(), slot2.text.toString(), slot3.text.toString())
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-
-            val normalized = rawNumbers.mapNotNull { normalizeIndianNumber(it) }.distinct()
-            if (normalized.isEmpty() || normalized.size > 3) {
-                Toast.makeText(this, "Enter 1 to 3 valid 10-digit family numbers.", Toast.LENGTH_SHORT).show()
+            val normalized = validateFamilySlots(
+                listOf(slot1.text.toString(), slot2.text.toString(), slot3.text.toString())
+            )
+            if (normalized == null) {
+                Toast.makeText(this, "Enter 1 to 3 valid 10-digit Indian mobile numbers.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
 
@@ -172,17 +208,33 @@ class FamilySetupActivity : Activity() {
         setContentView(scroll)
     }
 
-    private fun normalizeIndianNumber(raw: String): String? {
-        val digits = raw.filter { it.isDigit() }
-        return when {
-            digits.length == 10 -> "+91$digits"
-            digits.length == 12 && digits.startsWith("91") -> "+$digits"
-            else -> null
+    override fun onResume() {
+        super.onResume()
+        val isReSetup = intent?.getBooleanExtra(EXTRA_RE_SETUP, false) == true
+        if (!isReSetup) {
+            val callPrefs = createDeviceProtectedStorageContext()
+                .getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
+            if (callPrefs.getBoolean("family_numbers_locked", false)) {
+                finish()
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::generatedTotpSecret.isInitialized) {
+            outState.putString(KEY_SAVED_TOTP, generatedTotpSecret)
+        }
+        if (::generatedRecoveryKey.isInitialized) {
+            outState.putString(KEY_SAVED_RECOVERY, generatedRecoveryKey)
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        // Prevent skipping one-time family lock setup
+        // Allow parent to back out ONLY during explicit re-setup so existing credentials remain intact
+        if (intent?.getBooleanExtra(EXTRA_RE_SETUP, false) == true) {
+            finish()
+        }
     }
 }

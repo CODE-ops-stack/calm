@@ -6,13 +6,15 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.io.Closeable
 import java.io.File
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
 
-class MonotonicDualClockLedger(context: Context) {
+class MonotonicDualClockLedger(context: Context) : Closeable {
     private val deContext = context.createDeviceProtectedStorageContext()
     private val db: SQLiteDatabase = deContext.openOrCreateDatabase(
         "swatantra_ledger.db",
@@ -99,7 +101,14 @@ class MonotonicDualClockLedger(context: Context) {
         deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
             .edit()
             .putBoolean("daily_call_quota_exhausted", nextCallMs >= 3_600_000L)
-            .commit()
+            .apply()
+
+        if (shouldRolloverDay) {
+            entertainmentPrefs().edit()
+                .putLong("entertainment_used_elapsed_ms", 0L)
+                .remove("entertainment_last_sample_elapsed_ms")
+                .apply()
+        }
 
         return Pair(nextStudyMs, nextCallMs)
     }
@@ -112,7 +121,7 @@ class MonotonicDualClockLedger(context: Context) {
     /** Persists the user-chosen daily entertainment limit (clamped 0..59). */
     fun setEntertainmentDailyLimitMinutes(minutes: Int) {
         val clamped = `in`.swatantra.focus.classifier.clampEntertainmentLimitMinutes(minutes)
-        entertainmentPrefs().edit().putInt("entertainment_limit_minutes", clamped).commit()
+        entertainmentPrefs().edit().putInt("entertainment_limit_minutes", clamped).apply()
     }
 
     /** Returns the persisted daily entertainment limit in minutes (default 0 = fully blocked). */
@@ -136,6 +145,29 @@ class MonotonicDualClockLedger(context: Context) {
     }
 
     /**
+     * Meters active foreground entertainment time using monotonic SystemClock.elapsedRealtime().
+     * Caps each heartbeat interval to 120s so sleep/reboot gaps cannot fabricate usage.
+     */
+    @Synchronized
+    fun meterEntertainmentForegroundTick(
+        isForegroundEntertainment: Boolean,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ): Boolean {
+        val prefs = entertainmentPrefs()
+        val prevSample = prefs.getLong("entertainment_last_sample_elapsed_ms", -1L)
+        if (isForegroundEntertainment && prevSample > 0L && nowElapsedMs >= prevSample) {
+            val delta = (nowElapsedMs - prevSample).coerceAtMost(120_000L)
+            if (delta > 0L) {
+                recordEntertainmentUsageDelta(delta)
+            }
+        }
+        prefs.edit()
+            .putLong("entertainment_last_sample_elapsed_ms", if (isForegroundEntertainment) nowElapsedMs else -1L)
+            .commit()
+        return isEntertainmentExhausted()
+    }
+
+    /**
      * Returns true if the entertainment budget is exhausted.
      * Exhausted when: limit is 0 (fully blocked), OR used >= limit*60_000ms.
      */
@@ -150,8 +182,19 @@ class MonotonicDualClockLedger(context: Context) {
     fun resetEntertainmentState() {
         entertainmentPrefs().edit()
             .remove("entertainment_used_elapsed_ms")
+            .remove("entertainment_last_sample_elapsed_ms")
             .remove("entertainment_budget_locked")
+            .remove("entertainment_pkgs_to_suspend")
+            .remove("last_fg_pkg")
+            .remove("last_fg_elapsed_ms")
             .commit()
+    }
+
+    @Synchronized
+    override fun close() {
+        runCatching {
+            if (db.isOpen) db.close()
+        }
     }
 
     private data class LedgerRow(
@@ -173,7 +216,14 @@ class MonotonicDualClockLedger(context: Context) {
                     c.getLong(8), c.getString(9)
                 )
                 val payload = "${row.seqNo}|${row.bootCount}|${row.bootId}|${row.lastElapsedMs}|${row.highWaterWallMs}|${row.dailyStudyMs}|${row.dailyCallMs}|${row.monotonicSinceResetMs}|${row.dayEpoch}"
-                if (computeHmacHex(payload) == row.hmacHex) return row
+                val expected = computeHmacHex(payload)
+                if (MessageDigest.isEqual(
+                        expected.toByteArray(Charsets.UTF_8),
+                        row.hmacHex.toByteArray(Charsets.UTF_8)
+                    )
+                ) {
+                    return row
+                }
             }
         }
         return null

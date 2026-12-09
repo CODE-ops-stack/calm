@@ -5,7 +5,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Build
+import android.net.Uri
+import android.provider.Settings
 import android.os.UserManager
 import android.webkit.WebView
 import `in`.swatantra.focus.dpc.SwatantraAdminReceiver
@@ -54,55 +55,53 @@ fun isEmulatorEnvironment(): Boolean {
  * All DPM calls are wrapped in isolated runCatching — zero crash risk.
  */
 fun applyMissionLockAdultAndAntiBypassShield(context: Context) {
-    val dpm = context.getSystemService(android.app.admin.DevicePolicyManager::class.java) ?: return
-    val admin = android.content.ComponentName(
-        context, `in`.swatantra.focus.dpc.SwatantraAdminReceiver::class.java
+    val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return
+    val admin = ComponentName(
+        context, SwatantraAdminReceiver::class.java
     )
     if (!dpm.isDeviceOwnerApp(context.packageName)) return
 
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-        var dnsRes = runCatching {
-            dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, FAMILY_PRIVATE_DNS_HOST)
-        }.getOrDefault(-1)
+    var dnsRes = runCatching {
+        dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, FAMILY_PRIVATE_DNS_HOST)
+    }.getOrDefault(-1)
 
-        if (dnsRes != android.app.admin.DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR) {
-            runCatching {
-                Thread.sleep(500)
-                dnsRes = dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, FAMILY_PRIVATE_DNS_HOST)
-            }
+    if (dnsRes != DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR) {
+        runCatching {
+            Thread.sleep(500)
+            dnsRes = dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, FAMILY_PRIVATE_DNS_HOST)
         }
+    }
 
-        if (isEmulatorEnvironment()) {
-            val currentSpec = runCatching {
-                android.provider.Settings.Global.getString(context.contentResolver, "private_dns_specifier")
-            }.getOrNull()
-            if (currentSpec.isNullOrEmpty() || currentSpec == "null") {
-                runCatching {
-                    dpm.setGlobalSetting(admin, "private_dns_mode", "hostname")
-                    dpm.setGlobalSetting(admin, "private_dns_specifier", FAMILY_PRIVATE_DNS_HOST)
-                }
-                runCatching {
-                    android.provider.Settings.Global.putString(
-                        context.contentResolver,
-                        "private_dns_mode",
-                        "hostname"
-                    )
-                    android.provider.Settings.Global.putString(
-                        context.contentResolver,
-                        "private_dns_specifier",
-                        FAMILY_PRIVATE_DNS_HOST
-                    )
-                }
+    if (isEmulatorEnvironment()) {
+        val currentSpec = runCatching {
+            Settings.Global.getString(context.contentResolver, "private_dns_specifier")
+        }.getOrNull()
+        if (currentSpec.isNullOrEmpty() || currentSpec == "null") {
+            runCatching {
+                dpm.setGlobalSetting(admin, "private_dns_mode", "hostname")
+                dpm.setGlobalSetting(admin, "private_dns_specifier", FAMILY_PRIVATE_DNS_HOST)
+            }
+            runCatching {
+                Settings.Global.putString(
+                    context.contentResolver,
+                    "private_dns_mode",
+                    "hostname"
+                )
+                Settings.Global.putString(
+                    context.contentResolver,
+                    "private_dns_specifier",
+                    FAMILY_PRIVATE_DNS_HOST
+                )
             }
         }
     }
     val lockRestrictions = listOf(
-        android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
-        android.os.UserManager.DISALLOW_CONFIG_VPN,
-        android.os.UserManager.DISALLOW_SAFE_BOOT,
-        android.os.UserManager.DISALLOW_ADD_USER,
-        android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
-        android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY
+        UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
+        UserManager.DISALLOW_CONFIG_VPN,
+        UserManager.DISALLOW_SAFE_BOOT,
+        UserManager.DISALLOW_ADD_USER,
+        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY
     )
     for (restriction in lockRestrictions) {
         runCatching { dpm.addUserRestriction(admin, restriction) }
@@ -115,41 +114,39 @@ fun applyMissionLockAdultAndAntiBypassShield(context: Context) {
  * All DPM calls are wrapped in isolated runCatching — zero crash risk.
  */
 fun releaseMissionLockAdultAndAntiBypassShield(context: Context) {
-    val dpm = context.getSystemService(android.app.admin.DevicePolicyManager::class.java) ?: return
-    val admin = android.content.ComponentName(
-        context, `in`.swatantra.focus.dpc.SwatantraAdminReceiver::class.java
+    val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return
+    val admin = ComponentName(
+        context, SwatantraAdminReceiver::class.java
     )
     if (!dpm.isDeviceOwnerApp(context.packageName)) return
 
     val lockRestrictions = listOf(
-        android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
-        android.os.UserManager.DISALLOW_CONFIG_VPN,
-        android.os.UserManager.DISALLOW_SAFE_BOOT,
-        android.os.UserManager.DISALLOW_ADD_USER,
-        android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
-        android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY
+        UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
+        UserManager.DISALLOW_CONFIG_VPN,
+        UserManager.DISALLOW_SAFE_BOOT,
+        UserManager.DISALLOW_ADD_USER,
+        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY
     )
     for (restriction in lockRestrictions) {
         runCatching { dpm.clearUserRestriction(admin, restriction) }
     }
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-        runCatching { dpm.setGlobalPrivateDnsModeOpportunistic(admin) }
-        runCatching {
-            dpm.setGlobalSetting(admin, "private_dns_mode", "opportunistic")
-            dpm.setGlobalSetting(admin, "private_dns_specifier", "")
-        }
-        runCatching {
-            android.provider.Settings.Global.putString(
-                context.contentResolver,
-                "private_dns_mode",
-                "opportunistic"
-            )
-            android.provider.Settings.Global.putString(
-                context.contentResolver,
-                "private_dns_specifier",
-                ""
-            )
-        }
+    runCatching { dpm.setGlobalPrivateDnsModeOpportunistic(admin) }
+    runCatching {
+        dpm.setGlobalSetting(admin, "private_dns_mode", "opportunistic")
+        dpm.setGlobalSetting(admin, "private_dns_specifier", "")
+    }
+    runCatching {
+        Settings.Global.putString(
+            context.contentResolver,
+            "private_dns_mode",
+            "opportunistic"
+        )
+        Settings.Global.putString(
+            context.contentResolver,
+            "private_dns_specifier",
+            ""
+        )
     }
 }
 
@@ -201,31 +198,107 @@ class FourBucketClassifier(context: Context) {
         "com.rosan.dhizuku"
     )
 
+    fun resolveProtectedCore(): Set<String> {
+        val activeWebViewPkg = runCatching {
+            WebView.getCurrentWebViewPackage()?.packageName
+        }.getOrNull()
+        val activeDialerPkg = runCatching {
+            deContext.packageManager.resolveActivity(
+                Intent(Intent.ACTION_DIAL, Uri.parse("tel:")),
+                0
+            )?.activityInfo?.packageName
+        }.getOrNull()
+        val activeImePkg = runCatching {
+            val imeComponent = Settings.Secure.getString(
+                deContext.contentResolver,
+                Settings.Secure.DEFAULT_INPUT_METHOD
+            )
+            imeComponent?.substringBefore('/')?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+
+        return buildSet {
+            addAll(immutableSystemCore)
+            add(deContext.packageName)
+            add("com.android.vending")
+            if (!activeWebViewPkg.isNullOrBlank()) add(activeWebViewPkg)
+            if (!activeDialerPkg.isNullOrBlank()) add(activeDialerPkg)
+            if (!activeImePkg.isNullOrBlank()) add(activeImePkg)
+        }
+    }
+
+    fun buildLockTaskAllowlist(
+        whitelistedStudyApps: Set<String>,
+        utilityApps: Set<String> = emptySet()
+    ): Array<String> {
+        val activeDialerPkg = runCatching {
+            deContext.packageManager.resolveActivity(
+                Intent(Intent.ACTION_DIAL, Uri.parse("tel:")),
+                0
+            )?.activityInfo?.packageName
+        }.getOrNull()
+
+        return buildSet {
+            addAll(whitelistedStudyApps)
+            addAll(utilityApps)
+            add(deContext.packageName)
+            add("com.android.server.telecom")
+            add("com.android.dialer")
+            add("com.google.android.dialer")
+            add("com.samsung.android.dialer")
+            add("com.samsung.android.incallui")
+            add("com.android.vending")
+            if (!activeDialerPkg.isNullOrBlank()) add(activeDialerPkg)
+        }.toTypedArray()
+    }
+
+    fun isAlwaysBlockedBrowserOrVpn(pkg: String): Boolean {
+        if (pkg in oemFloatingWindowEscapes) return true
+        val pm = deContext.packageManager
+        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://www.example.com")).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            `package` = pkg
+        }
+        val isBrowser = runCatching { pm.queryIntentActivities(browserIntent, 0).isNotEmpty() }.getOrDefault(false)
+        if (isBrowser) return true
+
+        val vpnIntent = Intent("android.net.VpnService").apply {
+            `package` = pkg
+        }
+        val isVpn = runCatching { pm.queryIntentServices(vpnIntent, 0).isNotEmpty() }.getOrDefault(false)
+        if (isVpn) return true
+
+        val lower = pkg.lowercase()
+        return lower.contains("browser") || lower.contains("vpn") || lower.contains("proxy") ||
+            lower.contains("chrome") || lower.contains("firefox") || lower.contains("opera") ||
+            lower.contains("brave") || lower.contains("ucbrowser")
+    }
+
+    /**
+     * Returns all suspendable non-study user/distraction apps, excluding immutable system core,
+     * active WebView, active IME keyboard, Dialers, Swatantra itself, and essential vendor services.
+     */
+    fun getEntertainmentPackagesToSuspend(whitelistedStudyApps: Set<String>): List<String> {
+        val protectedCore = resolveProtectedCore()
+        val installed = runCatching {
+            deContext.packageManager.getInstalledPackages(0).map { it.packageName }
+        }.getOrDefault(emptyList())
+
+        return installed.filter { pkg ->
+            pkg !in protectedCore &&
+            pkg !in whitelistedStudyApps &&
+            (pkg in oemFloatingWindowEscapes || !isEssentialSystemPackage(pkg))
+        }
+    }
+
     fun enforceFocusPolicy(whitelistedStudyApps: Set<String>, utilityApps: Set<String>) {
         if (dpm == null || !dpm.isDeviceOwnerApp(deContext.packageName)) return
 
-        val activeWebViewPkg = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WebView.getCurrentWebViewPackage()?.packageName
-            } else null
-        }.getOrNull()
+        val protectedCore = resolveProtectedCore()
 
-        val protectedCore = buildSet {
-            addAll(immutableSystemCore)
-            add(deContext.packageName)
-            if (activeWebViewPkg != null) add(activeWebViewPkg)
-        }
-
-        val lockTaskAllowed = (whitelistedStudyApps + utilityApps + setOf(
-            deContext.packageName,
-            "com.android.server.telecom",
-            "com.google.android.dialer",
-            "com.samsung.android.incallui",
-            "com.android.vending"
-        )).distinct().toTypedArray()
+        val lockTaskAllowed = buildLockTaskAllowlist(whitelistedStudyApps, utilityApps)
         runCatching { dpm.setLockTaskPackages(admin, lockTaskAllowed) }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             runCatching {
                 val features = DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or
                     DevicePolicyManager.LOCK_TASK_FEATURE_NOTIFICATIONS or
@@ -241,10 +314,12 @@ class FourBucketClassifier(context: Context) {
         val toSuspend = installed.filter { pkg ->
             pkg !in protectedCore &&
             pkg !in whitelistedStudyApps &&
-            pkg !in utilityApps &&
-            (pkg in oemFloatingWindowEscapes || !isEssentialSystemPackage(pkg))
+            (isAlwaysBlockedBrowserOrVpn(pkg) ||
+                (pkg !in utilityApps && (pkg in oemFloatingWindowEscapes || !isEssentialSystemPackage(pkg))))
         }
-        val toUnsuspend = (whitelistedStudyApps + utilityApps + protectedCore).toList()
+        val toUnsuspend = ((whitelistedStudyApps + utilityApps + protectedCore)
+            .filterNot { it != deContext.packageName && isAlwaysBlockedBrowserOrVpn(it) })
+            .toList()
 
         runCatching { dpm.setPackagesSuspended(admin, toUnsuspend.toTypedArray(), false) }
         runCatching { dpm.setPackagesSuspended(admin, toSuspend.toTypedArray(), true) }
@@ -276,13 +351,12 @@ class FourBucketClassifier(context: Context) {
         }
 
         runCatching {
-            dpm.setAlwaysOnVpnPackage(admin, deContext.packageName, true)
-            deContext.startService(Intent(deContext, SafeStudyDnsVpnService::class.java))
+            // lockdownEnabled = false: Always-On occupies the OS VPN slot (combined with DISALLOW_CONFIG_VPN)
+            // without cutting off internet for study apps outside the sinkholed keyboard IME list.
+            dpm.setAlwaysOnVpnPackage(admin, deContext.packageName, false)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { dpm.setUserControlDisabledPackages(admin, listOf(deContext.packageName)) }
-        }
+        runCatching { dpm.setUserControlDisabledPackages(admin, listOf(deContext.packageName)) }
 
         // 4-Layer Zero-Harm Anti-Reset Shield during locked focus
         val focusRestrictions = buildList {
@@ -292,6 +366,7 @@ class FourBucketClassifier(context: Context) {
             add(UserManager.DISALLOW_ADD_USER)
             add(UserManager.DISALLOW_CONFIG_DATE_TIME)
             add(UserManager.DISALLOW_PRINTING)
+            add(UserManager.DISALLOW_APPS_CONTROL)
             // Keep ADB alive ONLY on disposable Android Emulator so automated ADB QA can verify LockTask & Stand-Down
             if (!isEmulatorEnvironment()) {
                 add(UserManager.DISALLOW_DEBUGGING_FEATURES)

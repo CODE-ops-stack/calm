@@ -49,6 +49,7 @@ class StrictPlayStoreAppVerifier(context: Context) {
 
         val entertainmentTokens = listOf(
             "game", "gaming", "ludo", "bgmi", "pubg", "freefire", "codm", "chess", "rummy", "mpl", "dream11",
+            "casino", "poker", "gambling", "twitch", "onlyfans", "porn", "hentai", "dating",
             "instagram", "facebook", "snapchat", "whatsapp", "twitter", "threads", "reddit", "discord", "tinder", "bumble",
             "netflix", "hotstar", "jiocinema", "primevideo", "sonyliv", "zee5", "mxplayer", "vlc", "spotify", "wynk", "gaana",
             "josh", "moj", "sharechat", "hipi", "chingari", "tiktok", "truecaller", "browser", "opera", "brave", "ucbrowser", "vpn", "proxy"
@@ -125,12 +126,19 @@ class StrictPlayStoreAppVerifier(context: Context) {
             val existing = prefs.getStringSet("study_pkgs", emptySet())?.toMutableSet() ?: mutableSetOf()
             existing.add(pkg)
             prefs.edit().putStringSet("study_pkgs", existing).commit()
+            if (isDeviceOwner && prefs.getBoolean("mission_lock_active", false)) {
+                runCatching {
+                    val lockAllow = FourBucketClassifier(deContext).buildLockTaskAllowlist(existing)
+                    dpm.setLockTaskPackages(admin, lockAllow)
+                }
+            }
         } else {
             if (isDeviceOwner) {
                 runCatching { dpm.setApplicationHidden(admin, pkg, true) }
             }
             val callbackIntent = Intent(deContext, PackageInstallReceiver::class.java).apply {
                 action = "in.swatantra.focus.ACTION_UNINSTALL_STATUS"
+                setPackage(deContext.packageName)
             }
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -157,12 +165,7 @@ class StrictPlayStoreAppVerifier(context: Context) {
 
         // Gate B: Installer verification
         val installer = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                pm.getInstallSourceInfo(pkg).installingPackageName
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstallerPackageName(pkg)
-            }
+            pm.getInstallSourceInfo(pkg).installingPackageName
         }.getOrNull()
 
         // Gate C: Anti-Browser & Anti-VPN intent probe
@@ -181,7 +184,7 @@ class StrictPlayStoreAppVerifier(context: Context) {
 
         // Gate D & E: App Info & Category
         val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return false
-        val category = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) appInfo.category else ApplicationInfo.CATEGORY_UNDEFINED
+        val category = appInfo.category
         val appLabel = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault("")
 
         return isStaticMetadataEducational(

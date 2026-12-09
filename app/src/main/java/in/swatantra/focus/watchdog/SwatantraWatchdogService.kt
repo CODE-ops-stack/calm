@@ -14,8 +14,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import `in`.swatantra.focus.calls.AntiGossipCallEngine
+import `in`.swatantra.focus.classifier.FourBucketClassifier
 import `in`.swatantra.focus.classifier.applyMissionLockAdultAndAntiBypassShield
 import `in`.swatantra.focus.dpc.SwatantraAdminReceiver
 import `in`.swatantra.focus.lecture.UniversalLectureInspector
@@ -26,6 +28,7 @@ class SwatantraWatchdogService : Service(), AlarmManager.OnAlarmListener {
     private lateinit var callEngine: AntiGossipCallEngine
     private lateinit var alarmManager: AlarmManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastAppliedVoipQuotaExhausted: Boolean? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -34,6 +37,7 @@ class SwatantraWatchdogService : Service(), AlarmManager.OnAlarmListener {
         ledger = MonotonicDualClockLedger(deContext)
         callEngine = AntiGossipCallEngine(deContext)
         alarmManager = deContext.getSystemService(AlarmManager::class.java)
+        enforceActiveShieldIfLocked(deContext)
         scheduleNextHeartbeat()
     }
 
@@ -52,53 +56,111 @@ class SwatantraWatchdogService : Service(), AlarmManager.OnAlarmListener {
             .setOngoing(true)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(1001, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
-        } else {
-            startForeground(1001, notif)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(1001, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
+            } else {
+                startForeground(1001, notif)
+            }
+        }.onFailure {
+            runCatching { startForeground(1001, notif) }
+        }
+    }
+
+    private fun enforceActiveShieldIfLocked(deContext: Context) {
+        val studyPrefs = deContext.getSharedPreferences("dynamic_study_whitelist_de", Context.MODE_PRIVATE)
+        val isLocked = studyPrefs.getBoolean("mission_lock_active", false)
+        if (!isLocked) return
+
+        val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
+        if (dpm?.isDeviceOwnerApp(deContext.packageName) == true) {
+            applyMissionLockAdultAndAntiBypassShield(deContext)
+            val chosenStudySet = studyPrefs.getStringSet("study_pkgs", emptySet()) ?: emptySet()
+            val entPrefs = deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
+            val entertainmentPkgs = entPrefs.getStringSet("entertainment_pkgs_to_suspend", emptySet()) ?: emptySet()
+            if (ledger.isEntertainmentExhausted()) {
+                val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
+                if (entertainmentPkgs.isNotEmpty()) {
+                    runCatching { dpm.setPackagesSuspended(admin, entertainmentPkgs.toTypedArray(), true) }
+                }
+                runCatching {
+                    val lockAllow = FourBucketClassifier(deContext).buildLockTaskAllowlist(chosenStudySet)
+                    dpm.setLockTaskPackages(admin, lockAllow)
+                }
+            }
         }
     }
 
     override fun onAlarm() {
         runCatching {
-            UniversalLectureInspector.ensureAccessibilityServiceBound(this)
             val deContext = createDeviceProtectedStorageContext()
+            val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
+            val isDeviceOwner = dpm?.isDeviceOwnerApp(deContext.packageName) == true
+
+            val studyPrefs = deContext.getSharedPreferences("dynamic_study_whitelist_de", Context.MODE_PRIVATE)
+            val isLocked = studyPrefs.getBoolean("mission_lock_active", false)
+            val familyLocked = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
+                .getBoolean("family_numbers_locked", false)
+
+            // If cleanly deprovisioned and no lock is active, stop watchdog cleanly instead of polling forever.
+            if (!isDeviceOwner && !isLocked && !familyLocked) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
+            }
+
+            runCatching { UniversalLectureInspector.ensureAccessibilityServiceBound(this) }
+
             val dePrefs = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
+            val entPrefs = deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
+            val chosenStudySet = studyPrefs.getStringSet("study_pkgs", emptySet()) ?: emptySet()
+            val lastFgPkg = entPrefs.getString("last_fg_pkg", null)
+            val lastFgElapsed = entPrefs.getLong("last_fg_elapsed_ms", 0L)
+            val lastLectureElapsed = entPrefs.getLong("last_verified_lecture_elapsed_ms", 0L)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val isInteractive = deContext.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+
+            val isStudyingNow = isLocked && isInteractive && (
+                (lastFgPkg != null && lastFgPkg in chosenStudySet && (nowElapsed - lastFgElapsed) in 0..120_000L) ||
+                ((nowElapsed - lastLectureElapsed) in 0..120_000L)
+            )
+
             val pstnActive = dePrefs.getBoolean("active_metered_pstn_call", false)
             val voipActive = callEngine.isVoipCallActive()
             val (_, callMs) = ledger.recordHeartbeatTick(
-                isStudying = false,
+                isStudying = isStudyingNow,
                 isOnNonWhitelistedCall = pstnActive || voipActive,
                 verifiedTlsOrGnssTimeMs = null
             )
-            if (callMs >= 3_600_000L) {
+
+            val quotaExhaustedNow = callMs >= 3_600_000L
+            if (lastAppliedVoipQuotaExhausted != quotaExhaustedNow) {
                 callEngine.enforceVoipMicrophonePolicy(
                     setOf("com.whatsapp", "org.telegram.messenger", "com.instagram.android", "com.discord"),
-                    quotaExhausted = true
+                    quotaExhausted = quotaExhaustedNow
                 )
+                lastAppliedVoipQuotaExhausted = quotaExhaustedNow
             }
 
-            // ── Mission-Lock-only: re-apply adult-content ban + entertainment cap ──
-            val studyPrefs = deContext.getSharedPreferences("dynamic_study_whitelist_de", Context.MODE_PRIVATE)
-            val isLocked = studyPrefs.getBoolean("mission_lock_active", false)
-            if (isLocked) {
-                // Re-apply shield every heartbeat to prevent drift
+            // ── Mission-Lock-only: re-apply adult-content ban + meter & enforce entertainment cap ──
+            if (isLocked && isDeviceOwner) {
                 applyMissionLockAdultAndAntiBypassShield(deContext)
 
-                // Enforce entertainment budget: suspend all stored entertainment packages
-                if (ledger.isEntertainmentExhausted()) {
-                    val dpm = deContext.getSystemService(android.app.admin.DevicePolicyManager::class.java)
-                    val admin = android.content.ComponentName(deContext, SwatantraAdminReceiver::class.java)
-                    if (dpm?.isDeviceOwnerApp(deContext.packageName) == true) {
-                        val entertainmentPkgs = deContext
-                            .getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
-                            .getStringSet("entertainment_pkgs_to_suspend", emptySet())
-                            ?: emptySet()
-                        if (entertainmentPkgs.isNotEmpty()) {
-                            runCatching {
-                                dpm.setPackagesSuspended(admin, entertainmentPkgs.toTypedArray(), true)
-                            }
-                        }
+                val entertainmentPkgs = entPrefs.getStringSet("entertainment_pkgs_to_suspend", emptySet()) ?: emptySet()
+                val isEntertainmentFg = isInteractive &&
+                    lastFgPkg != null &&
+                    lastFgPkg in entertainmentPkgs &&
+                    (nowElapsed - lastFgElapsed) in 0..120_000L
+
+                val exhausted = ledger.meterEntertainmentForegroundTick(isEntertainmentFg, nowElapsed)
+                if (exhausted && entertainmentPkgs.isNotEmpty()) {
+                    val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
+                    runCatching {
+                        dpm!!.setPackagesSuspended(admin, entertainmentPkgs.toTypedArray(), true)
+                    }
+                    runCatching {
+                        val lockAllow = FourBucketClassifier(deContext).buildLockTaskAllowlist(chosenStudySet)
+                        dpm!!.setLockTaskPackages(admin, lockAllow)
                     }
                 }
             }
@@ -108,15 +170,40 @@ class SwatantraWatchdogService : Service(), AlarmManager.OnAlarmListener {
 
     private fun scheduleNextHeartbeat() {
         val nextTrigger = SystemClock.elapsedRealtime() + 60_000L
-        alarmManager.setExact(
-            AlarmManager.ELAPSED_REALTIME_WAKEUP,
-            nextTrigger,
-            "SwatantraHeartbeat60s",
-            this,
-            mainHandler
-        )
+        runCatching {
+            alarmManager.setExact(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                nextTrigger,
+                "SwatantraHeartbeat60s",
+                this,
+                mainHandler
+            )
+        }.onFailure {
+            runCatching {
+                mainHandler.postDelayed({ onAlarm() }, 60_000L)
+            }
+        }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "in.swatantra.focus.ACTION_STOP_WATCHDOG") {
+            runCatching { alarmManager.cancel(this) }
+            mainHandler.removeCallbacksAndMessages(null)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        runCatching { alarmManager.cancel(this) }
+        mainHandler.removeCallbacksAndMessages(null)
+        if (::ledger.isInitialized) {
+            ledger.close()
+        }
+        super.onDestroy()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 }

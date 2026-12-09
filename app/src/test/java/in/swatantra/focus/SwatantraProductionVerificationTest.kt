@@ -5,6 +5,7 @@ import `in`.swatantra.focus.classifier.FAMILY_PRIVATE_DNS_HOST
 import `in`.swatantra.focus.classifier.clampEntertainmentLimitMinutes
 import `in`.swatantra.focus.classifier.StrictPlayStoreAppVerifier
 import `in`.swatantra.focus.dpc.ParentTotpAuthenticator
+import `in`.swatantra.focus.ui.FamilySetupActivity
 import `in`.swatantra.focus.ui.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -751,5 +752,82 @@ class SwatantraProductionVerificationTest {
             .joinToString("") { it.readText() }
         assertFalse("wipeData must NOT appear anywhere in production source", allSrc.contains("wipeData"))
         assertFalse("wipeDevice must NOT appear anywhere in production source", allSrc.contains("wipeDevice"))
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // TEST 10 — Family Slot Validation, VPN Route Hardening, Meter & Manifest
+    // ─────────────────────────────────────────────────────────────────────────
+    @Test
+    fun testFamilySlotValidationVpnAndOtaSecurityInvariants() {
+        // 1. Production FamilySetupActivity phone normalization & anti-silent-drop validation
+        assertEquals("+919876543210", FamilySetupActivity.normalizeIndianNumber("9876543210"))
+        assertEquals("+919876543210", FamilySetupActivity.normalizeIndianNumber("09876543210"))
+        assertEquals("+919876543210", FamilySetupActivity.normalizeIndianNumber("+91 98765-43210"))
+        assertEquals(
+            listOf("+919876543210", "+919123456789"),
+            FamilySetupActivity.validateFamilySlots(listOf("9876543210", "09123456789", ""))
+        )
+        assertEquals(
+            "Invalid Slot 2 must reject whole form instead of silently dropping",
+            null,
+            FamilySetupActivity.validateFamilySlots(listOf("9876543210", "12345", ""))
+        )
+        assertEquals(null, FamilySetupActivity.validateFamilySlots(listOf("", "", "")))
+
+        // 2. Gambling & adult tokens must be rejected by StrictPlayStoreAppVerifier
+        assertFalse(
+            StrictPlayStoreAppVerifier.isStaticMetadataEducational(
+                pkg = "com.example.casino.poker",
+                appLabel = "Study Poker Prep",
+                category = ApplicationInfo.CATEGORY_UNDEFINED,
+                installer = "com.android.vending",
+                hasBrowserActivity = false,
+                hasVpnService = false
+            )
+        )
+
+        // 3. VPN sinkhole routing & non-blocking Always-On config check
+        val vpnFile = resolveSourceFile(
+            "app/src/main/java/in/swatantra/focus/network/SafeStudyDnsVpnService.kt",
+            "src/main/java/in/swatantra/focus/network/SafeStudyDnsVpnService.kt"
+        )
+        val vpnSrc = vpnFile.readText()
+        assertTrue("SafeStudyDnsVpnService must configure IPv4 route", vpnSrc.contains(".addRoute(\"0.0.0.0\", 0)"))
+        assertTrue("SafeStudyDnsVpnService must verify package before addAllowedApplication", vpnSrc.contains("getPackageInfo"))
+
+        val classifierSrc = resolveSourceFile(
+            "app/src/main/java/in/swatantra/focus/classifier/FourBucketClassifier.kt",
+            "src/main/java/in/swatantra/focus/classifier/FourBucketClassifier.kt"
+        ).readText()
+        assertTrue(
+            "setAlwaysOnVpnPackage must not starve study apps via lockdown=true",
+            classifierSrc.contains("setAlwaysOnVpnPackage(admin, deContext.packageName, false)")
+        )
+        assertTrue(
+            "FourBucketClassifier must protect active default IME keyboard",
+            classifierSrc.contains("DEFAULT_INPUT_METHOD")
+        )
+
+        // 4. Entertainment metering & Closeable DB cleanup
+        val watchdogSrc = resolveSourceFile(
+            "app/src/main/java/in/swatantra/focus/watchdog/SwatantraWatchdogService.kt",
+            "src/main/java/in/swatantra/focus/watchdog/SwatantraWatchdogService.kt"
+        ).readText()
+        assertTrue(
+            "SwatantraWatchdogService must meter entertainment foreground ticks",
+            watchdogSrc.contains("meterEntertainmentForegroundTick")
+        )
+
+        // 5. Hardened Manifest & Zero-Harm device_admin_policies XML
+        val manifestSrc = resolveSourceFile("app/src/main/AndroidManifest.xml", "src/main/AndroidManifest.xml").readText()
+        assertTrue("Manifest must disable device transfer via dataExtractionRules", manifestSrc.contains("dataExtractionRules"))
+        assertTrue("Manifest must disable cleartext traffic", manifestSrc.contains("usesCleartextTraffic=\"false\""))
+        assertFalse("Unused PACKAGE_USAGE_STATS should not be requested", manifestSrc.contains("PACKAGE_USAGE_STATS"))
+
+        val adminPolicySrc = resolveSourceFile(
+            "app/src/main/res/xml/device_admin_policies.xml",
+            "src/main/res/xml/device_admin_policies.xml"
+        ).readText()
+        assertFalse("device_admin_policies.xml must not declare <wipe-data />", adminPolicySrc.contains("wipe-data"))
     }
 }

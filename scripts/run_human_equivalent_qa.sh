@@ -99,6 +99,12 @@ else
   fail "Could not locate/tap LOCK FAMILY NUMBERS button"
 fi
 
+sleep 2
+if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb shell cat /sdcard/ui.xml 2>/dev/null | grep -q "CONFIRM STUDY APPS"; then
+  tap_text "CONFIRM STUDY APPS" || true
+  sleep 2
+fi
+
 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
 UI_TEXT=$(adb shell cat /sdcard/ui.xml 2>/dev/null || true)
 if echo "$UI_TEXT" | grep -q "DEVICE OWNER: ACTIVE"; then
@@ -116,9 +122,9 @@ fi
 if tap_text "SELECT MY STUDY APPS"; then
   sleep 2
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-  if adb shell cat /sdcard/ui.xml 2>/dev/null | grep -q "Select Your Allowed Study Apps"; then
+  if adb shell cat /sdcard/ui.xml 2>/dev/null | grep -q "Select Study Apps for Lock Mode"; then
     pass "Study App Picker dialog opened smoothly"
-    tap_text "Save Study Apps" || adb shell input keyevent 4
+    tap_text "CONFIRM STUDY APPS" || adb shell input keyevent 4
   else
     fail "Study App Picker dialog did not appear"
   fi

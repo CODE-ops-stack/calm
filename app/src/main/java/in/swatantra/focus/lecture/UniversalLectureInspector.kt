@@ -7,10 +7,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Rect
 import android.media.AudioManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import `in`.swatantra.focus.classifier.FourBucketClassifier
 import `in`.swatantra.focus.dpc.SwatantraAdminReceiver
 
 class UniversalLectureInspector : AccessibilityService() {
@@ -30,7 +32,7 @@ class UniversalLectureInspector : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        serviceInfo = serviceInfo.apply {
+        serviceInfo = (serviceInfo ?: AccessibilityServiceInfo()).apply {
             flags = flags or
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                 AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -40,6 +42,46 @@ class UniversalLectureInspector : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val root = rootInActiveWindow ?: return
+        val pkg = (event?.packageName ?: root.packageName)?.toString()
+        if (!pkg.isNullOrBlank()) {
+            val deContext = createDeviceProtectedStorageContext()
+            val entPrefs = deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val editor = entPrefs.edit()
+                .putString("last_fg_pkg", pkg)
+                .putLong("last_fg_elapsed_ms", nowElapsed)
+
+            val studyPrefs = deContext.getSharedPreferences("dynamic_study_whitelist_de", Context.MODE_PRIVATE)
+            val isLocked = studyPrefs.getBoolean("mission_lock_active", false)
+            if (isLocked) {
+                val entertainmentPkgs = entPrefs.getStringSet("entertainment_pkgs_to_suspend", emptySet()) ?: emptySet()
+                val studyPkgs = studyPrefs.getStringSet("study_pkgs", emptySet()) ?: emptySet()
+                if (pkg in studyPkgs && !containsBlockedDistractionNode(root) && isVerifiedActiveLectureSession(studyPkgs)) {
+                    editor.putLong("last_verified_lecture_elapsed_ms", nowElapsed)
+                }
+                if (pkg in entertainmentPkgs) {
+                    val limitMins = entPrefs.getInt("entertainment_limit_minutes", 0)
+                    val usedMs = entPrefs.getLong("entertainment_used_elapsed_ms", 0L)
+                    if (limitMins <= 0 || usedMs >= limitMins * 60_000L) {
+                        val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
+                        val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
+                        if (dpm?.isDeviceOwnerApp(deContext.packageName) == true) {
+                            runCatching { dpm.setPackagesSuspended(admin, arrayOf(pkg), true) }
+                            runCatching { dpm.setLockTaskPackages(admin, FourBucketClassifier(deContext).buildLockTaskAllowlist(studyPkgs)) }
+                        }
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                        editor.apply()
+                        return
+                    } else if (entPrefs.getLong("entertainment_last_sample_elapsed_ms", -1L) <= 0L) {
+                        editor.putLong("entertainment_last_sample_elapsed_ms", nowElapsed)
+                    }
+                } else {
+                    editor.putLong("entertainment_last_sample_elapsed_ms", -1L)
+                }
+            }
+            editor.apply()
+        }
+
         if (containsBlockedDistractionNode(root)) {
             performGlobalAction(GLOBAL_ACTION_BACK)
         }
@@ -97,15 +139,17 @@ class UniversalLectureInspector : AccessibilityService() {
             if (!dpm.isDeviceOwnerApp(deContext.packageName)) return
 
             val flatComponent = ComponentName(deContext, UniversalLectureInspector::class.java).flattenToString()
-            val current = Settings.Secure.getString(
-                deContext.contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ) ?: ""
+            val current = runCatching {
+                Settings.Secure.getString(
+                    deContext.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                )
+            }.getOrNull() ?: ""
 
             if (!current.contains(flatComponent)) {
                 val updated = if (current.isBlank()) flatComponent else "$current:$flatComponent"
-                dpm.setSecureSetting(admin, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
-                dpm.setSecureSetting(admin, Settings.Secure.ACCESSIBILITY_ENABLED, "1")
+                runCatching { dpm.setSecureSetting(admin, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated) }
+                runCatching { dpm.setSecureSetting(admin, Settings.Secure.ACCESSIBILITY_ENABLED, "1") }
             }
         }
     }

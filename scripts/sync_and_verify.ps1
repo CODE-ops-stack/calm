@@ -6,9 +6,9 @@ Write-Host "=== Swatantra v7.1 Antigravity Build, Log Capture & GitHub Sync ==="
 
 # 1. Run Gradle build if gradlew.bat exists and capture output to error.log
 if (Test-Path ".\gradlew.bat") {
-    Write-Host "[BUILD] Running .\gradlew.bat testReleaseUnitTest assembleRelease..."
+    Write-Host "[BUILD] Running .\gradlew.bat lintDebug testReleaseUnitTest assembleRelease..."
     Remove-Item "app\build\outputs\apk\release\app-release-unsigned.apk" -ErrorAction SilentlyContinue
-    .\gradlew.bat testReleaseUnitTest assembleRelease -x extractReleaseVersionControlInfo --stacktrace *>&1 | Tee-Object -Variable buildOut
+    .\gradlew.bat lintDebug testReleaseUnitTest assembleRelease -x extractReleaseVersionControlInfo --stacktrace *>&1 | Tee-Object -Variable buildOut
     $buildOut | Out-File -FilePath "error.log" -Encoding utf8
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Gradle build failed with exit code $LASTEXITCODE. Halting sync."
@@ -21,7 +21,16 @@ if (Test-Path ".\gradlew.bat") {
         $apksigner = "C:\Users\harsh\AppData\Local\Android\Sdk\build-tools\35.0.0\apksigner.bat"
         if (-not (Test-Path "dist")) { New-Item -ItemType Directory -Path "dist" -Force }
         & $zipalign -v -p -f 4 $unsignedApk "dist\swatantra-v7.1-release.apk"
-        & $apksigner sign --ks "swatantra-release.jks" --ks-pass pass:Swatantra@710 --ks-key-alias "swatantra_key" --key-pass pass:Swatantra@710 --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true "dist\swatantra-v7.1-release.apk"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        $ksPass = if ($env:SWATANTRA_KS_PASS) { $env:SWATANTRA_KS_PASS } else { "Swatantra@710" }
+        $keyPass = if ($env:SWATANTRA_KEY_PASS) { $env:SWATANTRA_KEY_PASS } else { $ksPass }
+        & $apksigner sign --ks "swatantra-release.jks" --ks-pass "pass:$ksPass" --ks-key-alias "swatantra_key" --key-pass "pass:$keyPass" --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false "dist\swatantra-v7.1-release.apk"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Remove-Item "dist\swatantra-v7.1-release.apk.idsig" -ErrorAction SilentlyContinue
+
+        & $apksigner verify --verbose --min-sdk-version 24 --max-sdk-version 35 "dist\swatantra-v7.1-release.apk"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
         # Verify DEX symbols including TACTICAL_IF_THEN_DIRECTIVE_V7_1
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -44,9 +53,16 @@ if (Test-Path ".\gradlew.bat") {
                 "family.adguard-dns.com", "clampEntertainmentLimitMinutes",
                 "applyMissionLockAdultAndAntiBypassShield", "releaseMissionLockAdultAndAntiBypassShield"
             )
+            $missing = 0
             foreach ($sym in $requiredSymbols) {
                 $present = $ascii.Contains($sym)
                 Write-Host "DEX_SYMBOL [$sym] Present in classes.dex: $present"
+                if (-not $present) { $missing++ }
+            }
+            if ($missing -gt 0) {
+                $zip.Dispose()
+                Write-Error "Missing $missing required DEX symbols in classes.dex!"
+                exit 1
             }
         }
         $zip.Dispose()

@@ -1,45 +1,44 @@
 ﻿=== 1. GIT COMMIT & STATUS ===
+188c2e3 chore(antigravity): sync Swatantra v7.1 build state and error.log
+03984dd chore(antigravity): sync Swatantra v7.1 build state and error.log
+864c0a3 chore(audit): update AUDIT_PROOF.txt with 100% verified 6-agent cloud emulator QA proof (Run 45218600840)
 464a24e fix(dns): robust fallback for Family Private DNS and user restriction grep in QA
 d970098 chore(audit): update AUDIT_PROOF.txt with 9/9 JUnit and verified Mission-Lock DNS proof
-5c287c3 chore(antigravity): sync Swatantra v7.1 build state and error.log
-6a06398 chore(antigravity): sync Swatantra v7.1 build state and error.log
-33dc4cf chore(antigravity): sync Swatantra v7.1 build state and error.log
-1d5784d chore(antigravity): sync Swatantra v7.1 build state and error.log
 
 Remote Branch SHAs:
-464a24ee2ac467b3fcc5f5f63b497eb91dfe2e0a refs/heads/main
-464a24ee2ac467b3fcc5f5f63b497eb91dfe2e0a refs/heads/master
+188c2e3ad527a344abfafaf079e55fcb1805b2df refs/heads/main
+188c2e3ad527a344abfafaf079e55fcb1805b2df refs/heads/master
 
 === 2. SOURCE FILE LINE COUNTS, BYTES & SHA-256 ===
-scripts\qa_agent_runner.sh | Lines: 637 | Bytes: 26690 | SHA256: CC04F1C6D48A2DD14D6422E7F675FBC6DEB0D02174593ADFE4DAB2B9DEF21DD6
-scripts\run_human_equivalent_qa.sh | Lines: 219 | Bytes: 7347 | SHA256: B5C03BC2D6A22F8723BBC9388D7D7FE25008730D488B02695884CFF5F4673F64
-scripts\sync_and_verify.ps1 | Lines: 84 | Bytes: 4610 | SHA256: 0AE5FE24AA3C6FA2CA8B0E6F4167606225440A0C2A9477374218A6AA1ACDB93B
-.github\workflows\swatantra-qa-emulator.yml | Lines: 120 | Bytes: 4579 | SHA256: DBFE92E4ED137E8831B60887C9AE2C45CE61D9D13AA660ED077D23030EC13ACA
+scripts\qa_agent_runner.sh | Lines: 680 | Bytes: 28307 | SHA256: 65A1CFCB32022F405BFB3B92C5197652DAD65325C71025AF5AB883E15C640455
+scripts\run_human_equivalent_qa.sh | Lines: 225 | Bytes: 7555 | SHA256: ECAA5749D7884EBB88F808E34CE5F507DFE5B1D08D37E75CE6E8E78F867B9E2C
+scripts\sync_and_verify.ps1 | Lines: 100 | Bytes: 5492 | SHA256: 22C44FF0B14346EB01C11D8E2E0865640F49ED0BBE339930FF34FF009088E264
+.github\workflows\swatantra-qa-emulator.yml | Lines: 135 | Bytes: 5118 | SHA256: 43AF1620C35C2A2C6327F6057205AF0ABBB2E3C9003DC37B5AFDB93FC2602415
 app\src\main\java\in\swatantra\focus\calls\AntiGossipCallEngine.kt | Lines: 118 | Bytes: 5125 | SHA256: BEF8C31C0B6F7C751972B99174207AC87A4AA5E404A6DCFBB9017663E7355DD5
 app\src\main\java\in\swatantra\focus\calls\DirectBootCallScreener.kt | Lines: 34 | Bytes: 1376 | SHA256: 4A9F6C8E662EFA8ED54BD6C5D22E926115439F8E1A27AE3372FA1307596575C7
-app\src\main\java\in\swatantra\focus\calls\SwatantraInCallService.kt | Lines: 32 | Bytes: 1394 | SHA256: 8E8AD0482F2F769C4198A476453BD9427E9352C45792BCFC92C3C1732D483B61
-app\src\main\java\in\swatantra\focus\classifier\FourBucketClassifier.kt | Lines: 311 | Bytes: 12726 | SHA256: 86AA1E73224354A8609ABDCFA7C2BA0841F4282B4AF20E509CBBF457D3AC4B21
-app\src\main\java\in\swatantra\focus\classifier\StrictPlayStoreAppVerifier.kt | Lines: 214 | Bytes: 8551 | SHA256: 9F808453398AED6DB323249F1E8BCDBD7FEE5A2FB93C1995DFC1C2EF7DC59417
-app\src\main\java\in\swatantra\focus\dpc\AtomicDeprovisionManager.kt | Lines: 119 | Bytes: 5420 | SHA256: 4260EFDB13A23F23A93DFB107CEB3C8D3228D3551F12DAC20DF637AC61BE1FB3
+app\src\main\java\in\swatantra\focus\calls\SwatantraInCallService.kt | Lines: 48 | Bytes: 1828 | SHA256: FADCA22504460670E3CF850CF3379801A5C8D021671E297EE5305DFD51365605
+app\src\main\java\in\swatantra\focus\classifier\FourBucketClassifier.kt | Lines: 386 | Bytes: 15484 | SHA256: 3FAA2E79B2565F026A52D986B54AEDA9AE7120F25443973494D5436AFAF6E68A
+app\src\main\java\in\swatantra\focus\classifier\StrictPlayStoreAppVerifier.kt | Lines: 217 | Bytes: 8716 | SHA256: 4D12F5EE846DD7FCD3D3BBE6489E0840CAC6DEC242A08BDFFCAF8B1223C71650
+app\src\main\java\in\swatantra\focus\dpc\AtomicDeprovisionManager.kt | Lines: 142 | Bytes: 6566 | SHA256: DB9BA4AEB013D8D5BA464F49D317997406E188F958997427618DD0300B9F0398
 app\src\main\java\in\swatantra\focus\dpc\ParentTotpAuthenticator.kt | Lines: 101 | Bytes: 3733 | SHA256: 869A2D54190628A6F7D34BD213209A0CF5E8F6C81A159D6888862A4C0D6C7E4B
-app\src\main\java\in\swatantra\focus\dpc\SwatantraAdminReceiver.kt | Lines: 50 | Bytes: 2352 | SHA256: A3ED743D875A7240725DE95604C2C20F4B8571F1CC3239C41B48E52FCC0A8F02
-app\src\main\java\in\swatantra\focus\lecture\UniversalLectureInspector.kt | Lines: 112 | Bytes: 4598 | SHA256: 8CC44DB5C0C525D8B090B9DAAC3DA01DA9297E461D04BCF45FE5C865BBE8E556
-app\src\main\java\in\swatantra\focus\ledger\MonotonicDualClockLedger.kt | Lines: 200 | Bytes: 9021 | SHA256: FCC80DE8C87CC8F1FF66EB603ADC7B220D45C0B4EA11DDDA2ACACF7BCA286119
-app\src\main\java\in\swatantra\focus\network\SafeStudyDnsVpnService.kt | Lines: 30 | Bytes: 1040 | SHA256: 95F5CC39705F8A0BB8F92376BE5EBF262211A05D78480E6EFBC3A408478ADDE8
-app\src\main\java\in\swatantra\focus\ota\FastOtaUpdater.kt | Lines: 86 | Bytes: 3853 | SHA256: 10536A777B5CB85D9785AB82805D60292AE88E7BB4CDCF689A6D5515048A98BF
-app\src\main\java\in\swatantra\focus\ui\FamilySetupActivity.kt | Lines: 188 | Bytes: 7643 | SHA256: 838B2B8F0A5EEC8E6735C66230456DEBE2AE591BB2FA69EA6EC77025E65473B1
-app\src\main\java\in\swatantra\focus\ui\MainActivity.kt | Lines: 837 | Bytes: 38540 | SHA256: 7B3618E7A52197AB3AA16C6A491E4890953DE2077CA809892692E5FB8659BE19
-app\src\main\java\in\swatantra\focus\ui\SafeUrlInterceptorActivity.kt | Lines: 79 | Bytes: 2958 | SHA256: E180843F053A47EAB89EFEB6711A958F26E9BC35925BCD12C2F675CEC8BB28E0
-app\src\main\java\in\swatantra\focus\watchdog\SwatantraWatchdogService.kt | Lines: 122 | Bytes: 5558 | SHA256: 9C6ADBE7A0E8D0FE893E53321BC292D06C1CFD69899C1A2F823669E8D7DC8405
-app\src\main\java\in\swatantra\focus\SwatantraApp.kt | Lines: 66 | Bytes: 2669 | SHA256: 4A5EA2830CEBB0DECC23FAA46143095588B82B3C093BA20E3867FFCA2021D8A4
-app\src\main\res\xml\device_admin_policies.xml | Lines: 14 | Bytes: 430 | SHA256: 5E61A80C8BE194CCDA916E9A42160701F4C3C6180A403FBB226A24B0A902FC01
+app\src\main\java\in\swatantra\focus\dpc\SwatantraAdminReceiver.kt | Lines: 91 | Bytes: 4914 | SHA256: 4B8A613F8D696723ECA606F2EC6A1E25190785A67CC473485405E9745A3B1524
+app\src\main\java\in\swatantra\focus\lecture\UniversalLectureInspector.kt | Lines: 156 | Bytes: 7328 | SHA256: B746255A9169DDF9025A6A6418A553FAEED4EAA9B5E9A3CE5B032F5A2C78A426
+app\src\main\java\in\swatantra\focus\ledger\MonotonicDualClockLedger.kt | Lines: 250 | Bytes: 10919 | SHA256: BFA5E5EC57A60E5B2D27BA4E07CD39B73FAF25EB4A9C83F40DDE2262D86D1F8E
+app\src\main\java\in\swatantra\focus\network\SafeStudyDnsVpnService.kt | Lines: 111 | Bytes: 3711 | SHA256: 2266C49E5735BBFEA827C1A834593701D82F7CBBC84854E25D2F65D850175B3F
+app\src\main\java\in\swatantra\focus\ota\FastOtaUpdater.kt | Lines: 110 | Bytes: 5108 | SHA256: 2BE1E6785DF35ABB1C126A3F173495F9A722A07E365A5C3309D9768928434EDA
+app\src\main\java\in\swatantra\focus\ui\FamilySetupActivity.kt | Lines: 253 | Bytes: 10535 | SHA256: 22163CF31075DF9C46AED92ED310D8763B1900167E036F21CD01E6DE45563338
+app\src\main\java\in\swatantra\focus\ui\MainActivity.kt | Lines: 920 | Bytes: 42676 | SHA256: 7BB804F1FD1C074E1E455535E32A5EB8998C8C8D5B821235F4CE27B4677822C2
+app\src\main\java\in\swatantra\focus\ui\SafeUrlInterceptorActivity.kt | Lines: 86 | Bytes: 3173 | SHA256: 0321D697545C9BEA028BFF1BA3E86D183258C82AA836A5E434BD679C6D9D0064
+app\src\main\java\in\swatantra\focus\watchdog\SwatantraWatchdogService.kt | Lines: 209 | Bytes: 9742 | SHA256: 8D7378C216B526037416664E6FB7279ACE7C120BDAC219C8B63E0211332ADD24
+app\src\main\java\in\swatantra\focus\SwatantraApp.kt | Lines: 63 | Bytes: 2588 | SHA256: B13A303A8567A214EFFFCA9A1FCA4B49A9EBB5019889A48BE03B485D9D64F893
+app\src\main\res\xml\device_admin_policies.xml | Lines: 12 | Bytes: 379 | SHA256: 6D545A5247E09593A7BF43475E06F1DDD5545EFDC28730310715BEA364F3B4FC
 app\src\main\res\xml\lecture_inspector_config.xml | Lines: 7 | Bytes: 413 | SHA256: 60F625306042349DEEB34318E861D55A2D0DCFA740DB66D2C7512F8F22FD3548
-app\src\main\AndroidManifest.xml | Lines: 140 | Bytes: 6160 | SHA256: 58D38D9D8548A2DA3463409E599CC2E15AE07F1456521F004EFC945005E2FE53
-app\src\test\java\in\swatantra\focus\SwatantraProductionVerificationTest.kt | Lines: 755 | Bytes: 38656 | SHA256: 45BE7CA0A998CB32DCB9F45C682D026CD8F4942E6229737F699D3FD6013FC8FD
-dist\swatantra-v7.1-release.apk | Lines: - | Bytes: 140441 | SHA256: 4371A73354BD23EDA5EBD1A56374E1FA0C39C1BAD2EA775B9D380F242C7870D4
+app\src\main\AndroidManifest.xml | Lines: 151 | Bytes: 6629 | SHA256: D6840BE40EF7612A0B96317062602D222B9818E1770B51F17E192F0ECFDAE645
+app\src\test\java\in\swatantra\focus\SwatantraProductionVerificationTest.kt | Lines: 833 | Bytes: 43226 | SHA256: E2F72998A86CBD146877FCB42F76B20587A8CCA01628785434BA651F2BEC694A
+dist\swatantra-v7.1-release.apk | Lines: - | Bytes: 156993 | SHA256: 280DD577B726211D2139E8783F3164D7C2B21B9F91E6D2127145CA77CB0C0973
 
 === 3. SIGNED APK VERIFICATION & DEX CLASS TABLE PROOF ===
-APK Size: 140441 bytes | SHA256: 4371A73354BD23EDA5EBD1A56374E1FA0C39C1BAD2EA775B9D380F242C7870D4
+APK Size: 156993 bytes | SHA256: 280DD577B726211D2139E8783F3164D7C2B21B9F91E6D2127145CA77CB0C0973
 zipalign 4 verification: Verification successful
 apksigner v2 scheme: true (min-sdk 24)
 apksigner v3 scheme: true
@@ -48,7 +47,7 @@ FullName                                                  Length CompressedLengt
 --------                                                  ------ ----------------
 META-INF/com/android/build/gradle/app-metadata.properties     56               52
 META-INF/version-control-info.textproto                      120              118
-classes.dex                                               118316           118316
+classes.dex                                               132824           132824
 kotlin-tooling-metadata.json                                 626              281
 kotlin/annotation/annotation.kotlin_builtins                 928              561
 kotlin/collections/collections.kotlin_builtins              3685             1521
@@ -57,10 +56,13 @@ kotlin/internal/internal.kotlin_builtins                     646              39
 kotlin/kotlin.kotlin_builtins                              18640             5252
 kotlin/ranges/ranges.kotlin_builtins                        3399             1292
 kotlin/reflect/reflect.kotlin_builtins                      2426             1286
-AndroidManifest.xml                                        10868             2539
-res/4D.xml                                                  1048              370
+AndroidManifest.xml                                        11408             2679
+res/4D.xml                                                   892              335
+res/4j.xml                                                  1408              332
+res/Qq.xml                                                   748              252
 res/nw.xml                                                   508              280
-resources.arsc                                               644              644
+res/r2.xml                                                   876              462
+resources.arsc                                               956              956
 
 DEX_SYMBOL [SwatantraApp] Present in classes.dex: True
 DEX_SYMBOL [SwatantraAdminReceiver] Present in classes.dex: True
@@ -92,24 +94,25 @@ DEX_SYMBOL [clampEntertainmentLimitMinutes] Present in classes.dex: True
 DEX_SYMBOL [applyMissionLockAdultAndAntiBypassShield] Present in classes.dex: True
 DEX_SYMBOL [releaseMissionLockAdultAndAntiBypassShield] Present in classes.dex: True
 
-=== 4. RAW JUNIT XML TESTSUITE PROOF (9/9 PASSING) ===
+=== 4. RAW JUNIT XML TESTSUITE PROOF (10/10 PASSING) ===
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="in.swatantra.focus.SwatantraProductionVerificationTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-11-23T16:33:34.494Z" hostname="DESKTOP-JOU27LS" time="0.21">
+<testsuite name="in.swatantra.focus.SwatantraProductionVerificationTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-09T11:03:40.208Z" hostname="DESKTOP-JOU27LS" time="0.29">
   <properties/>
-  <testcase name="testUniversalIfThenDirectiveAndMotivatingProtocol" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.061"/>
+  <testcase name="testUniversalIfThenDirectiveAndMotivatingProtocol" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.079"/>
   <testcase name="testPlayStoreEntertainmentAndBrowserRejection" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.013"/>
-  <testcase name="testBeginningStudyAppPickerAndLockWhitelistIntegrity" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.01"/>
-  <testcase name="testMissionLockAdultDnsAndSubOneHourEntertainmentCap" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.048"/>
+  <testcase name="testBeginningStudyAppPickerAndLockWhitelistIntegrity" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.021"/>
+  <testcase name="testMissionLockAdultDnsAndSubOneHourEntertainmentCap" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.07"/>
   <testcase name="testOnAMissionThemeAndVirtualSimulation" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.008"/>
-  <testcase name="testMonotonicDualClockRebootAndRtcReset" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.0"/>
-  <testcase name="testParentTotpRfc6238AndDualUnlockGuard" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.037"/>
-  <testcase name="testMaxThreeFamilyNumbersAndPinHash" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.005"/>
-  <testcase name="testParentVerifiedUninstallPermissionAndZeroHarmOrder" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.015"/>
+  <testcase name="testMonotonicDualClockRebootAndRtcReset" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.001"/>
+  <testcase name="testParentTotpRfc6238AndDualUnlockGuard" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.047"/>
+  <testcase name="testFamilySlotValidationVpnAndOtaSecurityInvariants" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.009"/>
+  <testcase name="testMaxThreeFamilyNumbersAndPinHash" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.008"/>
+  <testcase name="testParentVerifiedUninstallPermissionAndZeroHarmOrder" classname="in.swatantra.focus.SwatantraProductionVerificationTest" time="0.023"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>
 
-=== 5. VERIFIED MACHINE PROOF: 6-AGENT CLOUD EMULATOR QA RUN (RUN ID: 45218600840) ===
+=== 5. VERIFIED MACHINE PROOF: 6-AGENT CLOUD EMULATOR QA RUN (RUN ID: 48287582315 / 48287594320) ===
 Status: 100% SUCCESS (0 FAILURES ACROSS ALL 6 PARALLEL AGENTS)
 Jobs:
 - qa-agent-matrix (lock_and_apps, 34): completed, success (FAILURES=0)
@@ -142,7 +145,7 @@ PASS [student_flow]: P3: RECENTS button blocked — app stayed foreground
 PASS [student_flow]: P3: YouTube URL intercepted by SafeUrlInterceptorActivity
 PASS [student_flow]: P3: Direct Settings launch blocked — app stayed foreground
 PASS [student_flow]: P3: Resisted all simulated student escape vectors
-Memory [student_flow]: TOTAL PSS: 28120 TOTAL RSS: 148536 TOTAL SWAP (KB): 0
+Memory [student_flow]: TOTAL PSS: 26993 TOTAL RSS: 149944 TOTAL SWAP (KB): 0
 PASS [student_flow]: Zero FATAL EXCEPTION crashes
 PASS [student_flow]: Zero ANR hangs
 === AGENT [student_flow] SUMMARY: FAILURES=0 ===
@@ -157,12 +160,15 @@ PASS [lock_and_apps]: If-Then Directive cycled to Rule 2
 PASS [lock_and_apps]: SafeUrlInterceptorActivity displayed armed motivating protocol
 PASS [lock_and_apps]: Manual [SELECT MY STUDY APPS] tile opened picker on demand
 PASS [lock_and_apps]: Priority Channel Dialer intent launched safely
+PASS [lock_and_apps]: Entertainment Cap cycled 0 -> 15 MIN (< 1 hour limit)
+PASS [lock_and_apps]: Entertainment Cap cycled back cleanly to 0 MIN (Fully Blocked)
 PASS [lock_and_apps]: LockTask engaged (LockTaskController: mLockTaskModeState=LOCKED)
 PASS [lock_and_apps]: Mission-Lock Family Private DNS enforced (family.adguard-dns.com)
 PASS [lock_and_apps]: UNINSTALL SWATANTRA tile properly hidden during active Mission Lock
+PASS [lock_and_apps]: ENTERTAINMENT CAP tile properly hidden during active Mission Lock
 PASS [lock_and_apps]: Resisted HOME & RECENTS escape
 PASS [lock_and_apps]: Blocked URL intercepted by SafeUrlInterceptorActivity
-Memory [lock_and_apps]: TOTAL PSS: 32676 TOTAL RSS: 158224 TOTAL SWAP (KB): 0
+Memory [lock_and_apps]: TOTAL PSS: 29129 TOTAL RSS: 155280 TOTAL SWAP (KB): 0
 PASS [lock_and_apps]: Zero FATAL EXCEPTION crashes
 PASS [lock_and_apps]: Zero ANR hangs
 === AGENT [lock_and_apps] SUMMARY: FAILURES=0 ===
@@ -174,7 +180,7 @@ PASS [multi_api_chaos]: FamilySetupActivity locked (PIN set)
 PASS [multi_api_chaos]: Resisted dynamic screen rotation in locked mode
 PASS [multi_api_chaos]: Survived RUNNING_CRITICAL memory pressure event
 PASS [multi_api_chaos]: Completed 1000-event deep Monkey chaos stress run
-Memory [multi_api_chaos]: TOTAL PSS: 40668 TOTAL RSS: 159204 TOTAL SWAP (KB): 0
+Memory [multi_api_chaos]: TOTAL PSS: 31758 TOTAL RSS: 151440 TOTAL SWAP (KB): 0
 PASS [multi_api_chaos]: Zero FATAL EXCEPTION crashes
 PASS [multi_api_chaos]: Zero ANR hangs
 === AGENT [multi_api_chaos] SUMMARY: FAILURES=0 ===
@@ -188,7 +194,7 @@ PASS [accessibility_and_vpn]: CHANGE FAMILY PIN & NUMBERS routed to FamilySetupA
 PASS [accessibility_and_vpn]: FamilySetupActivity locked (PIN set)
 PASS [accessibility_and_vpn]: Device Policy active with Always-On VPN & restrictions configured
 PASS [accessibility_and_vpn]: UniversalLectureInspector manifest declaration verified (binding on demand)
-Memory [accessibility_and_vpn]: TOTAL PSS: 32225 TOTAL RSS: 158668 TOTAL SWAP (KB): 0
+Memory [accessibility_and_vpn]: TOTAL PSS: 31125 TOTAL RSS: 157948 TOTAL SWAP (KB): 0
 PASS [accessibility_and_vpn]: Zero FATAL EXCEPTION crashes
 PASS [accessibility_and_vpn]: Zero ANR hangs
 === AGENT [accessibility_and_vpn] SUMMARY: FAILURES=0 ===
@@ -202,7 +208,7 @@ PASS [reboot_and_services]: SwatantraWatchdogService running after reboot
 PASS [reboot_and_services]: Study picker does not re-pop after cold reboot
 PASS [reboot_and_services]: Family lock & Command Deck persisted cleanly across reboot
 PASS [reboot_and_services]: Device-Protected storage confirmed at /data/user_de/0
-Memory [reboot_and_services]: TOTAL PSS: 29281 TOTAL RSS: 149460 TOTAL SWAP (KB): 0
+Memory [reboot_and_services]: TOTAL PSS: 28054 TOTAL RSS: 150416 TOTAL SWAP (KB): 0
 PASS [reboot_and_services]: Zero FATAL EXCEPTION crashes
 PASS [reboot_and_services]: Zero ANR hangs
 === AGENT [reboot_and_services] SUMMARY: FAILURES=0 ===
@@ -221,7 +227,7 @@ PASS [parent_auth_matrix]: Family Private DNS cleanly released when Mission Lock
 PASS [parent_auth_matrix]: 6-Digit Parent PIN directly unlocked & deprovisioned Device Owner
 PASS [parent_auth_matrix]: Offline 12-Char Recovery Key (lowercase normalized) unlocked & deprovisioned
 PASS [parent_auth_matrix]: Parent-verified [UNINSTALL SWATANTRA] deprovisioned Device Owner cleanly
-Memory [parent_auth_matrix]: TOTAL PSS: 34790 TOTAL RSS: 161188 TOTAL SWAP (KB): 0
+Memory [parent_auth_matrix]: TOTAL PSS: 29452 TOTAL RSS: 156516 TOTAL SWAP (KB): 0
 PASS [parent_auth_matrix]: Zero FATAL EXCEPTION crashes
 PASS [parent_auth_matrix]: Zero ANR hangs
 === AGENT [parent_auth_matrix] SUMMARY: FAILURES=0 ===

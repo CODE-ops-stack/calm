@@ -1,209 +1,250 @@
 package `in`.swatantra.focus.watchdog
 
-import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
-import `in`.swatantra.focus.calls.AntiGossipCallEngine
+import `in`.swatantra.focus.audio.FocusAudioEngine
 import `in`.swatantra.focus.classifier.FourBucketClassifier
 import `in`.swatantra.focus.classifier.applyMissionLockAdultAndAntiBypassShield
-import `in`.swatantra.focus.dpc.SwatantraAdminReceiver
-import `in`.swatantra.focus.lecture.UniversalLectureInspector
-import `in`.swatantra.focus.ledger.MonotonicDualClockLedger
+import `in`.swatantra.focus.dpc.AtomicDeprovisionManager
+import `in`.swatantra.focus.ledger.FocusSanctuaryStore
+import `in`.swatantra.focus.network.SafeStudyDnsVpnService
+import `in`.swatantra.focus.stats.UsageInsightsRepository
+import `in`.swatantra.focus.ui.MainActivity
 
-class SwatantraWatchdogService : Service(), AlarmManager.OnAlarmListener {
-    private lateinit var ledger: MonotonicDualClockLedger
-    private lateinit var callEngine: AntiGossipCallEngine
-    private lateinit var alarmManager: AlarmManager
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var lastAppliedVoipQuotaExhausted: Boolean? = null
+/**
+ * Play-Store compliant Focus Sanctuary Foreground Service.
+ * - Advances monotonic Focus & Strict Lockbox timers (resilient to clock tampering & reboot).
+ * - Manages offline procedural Brown/Pink/Rain soundscapes cleanly via FocusAudioEngine.
+ * - Updates live notification timer and enforces DO-level protections when optionally provisioned.
+ */
+class SwatantraWatchdogService : Service() {
+
+    companion object {
+        private const val CHANNEL_ID = "swatantra_sanctuary_watchdog"
+        private const val NOTIFICATION_ID = 7201
+        private const val TICK_INTERVAL_MS = 5_000L
+
+        const val ACTION_SYNC_STATE = "in.swatantra.focus.action.SYNC_SANCTUARY"
+        const val ACTION_STOP_SERVICE = "in.swatantra.focus.action.STOP_SANCTUARY"
+
+        fun syncNow(context: Context) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, SwatantraWatchdogService::class.java).apply {
+                action = ACTION_SYNC_STATE
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            }
+        }
+    }
+
+    private lateinit var store: FocusSanctuaryStore
+    private lateinit var classifier: FourBucketClassifier
+    private lateinit var workerThread: HandlerThread
+    private lateinit var workerHandler: Handler
+    private var lastEntUsageSampleMs = 0L
+    private var hasInitializedEntSample = false
+    private var wasStrictLocked = false
+
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            performSanctuaryTick()
+            workerHandler.postDelayed(this, TICK_INTERVAL_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        startSystemExemptForeground()
-        val deContext = createDeviceProtectedStorageContext()
-        ledger = MonotonicDualClockLedger(deContext)
-        callEngine = AntiGossipCallEngine(deContext)
-        alarmManager = deContext.getSystemService(AlarmManager::class.java)
-        enforceActiveShieldIfLocked(deContext)
-        scheduleNextHeartbeat()
-    }
-
-    private fun startSystemExemptForeground() {
-        val channelId = "swatantra_focus_channel"
-        val nm = getSystemService(NotificationManager::class.java)
-        if (nm?.getNotificationChannel(channelId) == null) {
-            nm?.createNotificationChannel(
-                NotificationChannel(channelId, "Swatantra Deep Work Shield", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
-        val notif = Notification.Builder(this, channelId)
-            .setContentTitle("Swatantra Deep Work Active")
-            .setContentText("Zero-lag focus protection & emergency call shield enabled")
-            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-            .setOngoing(true)
-            .build()
-
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(1001, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
-            } else {
-                startForeground(1001, notif)
-            }
-        }.onFailure {
-            runCatching { startForeground(1001, notif) }
-        }
-    }
-
-    private fun enforceActiveShieldIfLocked(deContext: Context) {
-        val studyPrefs = deContext.getSharedPreferences("dynamic_study_whitelist_de", Context.MODE_PRIVATE)
-        val isLocked = studyPrefs.getBoolean("mission_lock_active", false)
-        if (!isLocked) return
-
-        val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
-        if (dpm?.isDeviceOwnerApp(deContext.packageName) == true) {
-            applyMissionLockAdultAndAntiBypassShield(deContext)
-            val chosenStudySet = studyPrefs.getStringSet("study_pkgs", emptySet()) ?: emptySet()
-            val entPrefs = deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
-            val entertainmentPkgs = entPrefs.getStringSet("entertainment_pkgs_to_suspend", emptySet()) ?: emptySet()
-            if (ledger.isEntertainmentExhausted()) {
-                val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
-                if (entertainmentPkgs.isNotEmpty()) {
-                    runCatching { dpm.setPackagesSuspended(admin, entertainmentPkgs.toTypedArray(), true) }
-                }
-                runCatching {
-                    val lockAllow = FourBucketClassifier(deContext).buildLockTaskAllowlist(chosenStudySet)
-                    dpm.setLockTaskPackages(admin, lockAllow)
-                }
-            }
-        }
-    }
-
-    override fun onAlarm() {
-        runCatching {
-            val deContext = createDeviceProtectedStorageContext()
-            val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
-            val isDeviceOwner = dpm?.isDeviceOwnerApp(deContext.packageName) == true
-
-            val studyPrefs = deContext.getSharedPreferences("dynamic_study_whitelist_de", Context.MODE_PRIVATE)
-            val isLocked = studyPrefs.getBoolean("mission_lock_active", false)
-            val familyLocked = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
-                .getBoolean("family_numbers_locked", false)
-
-            // If cleanly deprovisioned and no lock is active, stop watchdog cleanly instead of polling forever.
-            if (!isDeviceOwner && !isLocked && !familyLocked) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return
-            }
-
-            runCatching { UniversalLectureInspector.ensureAccessibilityServiceBound(this) }
-
-            val dePrefs = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
-            val entPrefs = deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
-            val chosenStudySet = studyPrefs.getStringSet("study_pkgs", emptySet()) ?: emptySet()
-            val lastFgPkg = entPrefs.getString("last_fg_pkg", null)
-            val lastFgElapsed = entPrefs.getLong("last_fg_elapsed_ms", 0L)
-            val lastLectureElapsed = entPrefs.getLong("last_verified_lecture_elapsed_ms", 0L)
-            val nowElapsed = SystemClock.elapsedRealtime()
-            val isInteractive = deContext.getSystemService(PowerManager::class.java)?.isInteractive ?: true
-
-            val isStudyingNow = isLocked && isInteractive && (
-                (lastFgPkg != null && lastFgPkg in chosenStudySet && (nowElapsed - lastFgElapsed) in 0..120_000L) ||
-                ((nowElapsed - lastLectureElapsed) in 0..120_000L)
-            )
-
-            val pstnActive = dePrefs.getBoolean("active_metered_pstn_call", false)
-            val voipActive = callEngine.isVoipCallActive()
-            val (_, callMs) = ledger.recordHeartbeatTick(
-                isStudying = isStudyingNow,
-                isOnNonWhitelistedCall = pstnActive || voipActive,
-                verifiedTlsOrGnssTimeMs = null
-            )
-
-            val quotaExhaustedNow = callMs >= 3_600_000L
-            if (lastAppliedVoipQuotaExhausted != quotaExhaustedNow) {
-                callEngine.enforceVoipMicrophonePolicy(
-                    setOf("com.whatsapp", "org.telegram.messenger", "com.instagram.android", "com.discord"),
-                    quotaExhausted = quotaExhaustedNow
-                )
-                lastAppliedVoipQuotaExhausted = quotaExhaustedNow
-            }
-
-            // ── Mission-Lock-only: re-apply adult-content ban + meter & enforce entertainment cap ──
-            if (isLocked && isDeviceOwner) {
-                applyMissionLockAdultAndAntiBypassShield(deContext)
-
-                val entertainmentPkgs = entPrefs.getStringSet("entertainment_pkgs_to_suspend", emptySet()) ?: emptySet()
-                val isEntertainmentFg = isInteractive &&
-                    lastFgPkg != null &&
-                    lastFgPkg in entertainmentPkgs &&
-                    (nowElapsed - lastFgElapsed) in 0..120_000L
-
-                val exhausted = ledger.meterEntertainmentForegroundTick(isEntertainmentFg, nowElapsed)
-                if (exhausted && entertainmentPkgs.isNotEmpty()) {
-                    val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
-                    runCatching {
-                        dpm!!.setPackagesSuspended(admin, entertainmentPkgs.toTypedArray(), true)
-                    }
-                    runCatching {
-                        val lockAllow = FourBucketClassifier(deContext).buildLockTaskAllowlist(chosenStudySet)
-                        dpm!!.setLockTaskPackages(admin, lockAllow)
-                    }
-                }
-            }
-        }
-        scheduleNextHeartbeat()
-    }
-
-    private fun scheduleNextHeartbeat() {
-        val nextTrigger = SystemClock.elapsedRealtime() + 60_000L
-        runCatching {
-            alarmManager.setExact(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                nextTrigger,
-                "SwatantraHeartbeat60s",
-                this,
-                mainHandler
-            )
-        }.onFailure {
-            runCatching {
-                mainHandler.postDelayed({ onAlarm() }, 60_000L)
-            }
-        }
+        val deCtx = createDeviceProtectedStorageContext()
+        store = FocusSanctuaryStore(deCtx)
+        classifier = FourBucketClassifier(deCtx)
+        workerThread = HandlerThread("SwatantraWatchdogWorker").apply { start() }
+        workerHandler = Handler(workerThread.looper)
+        createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "in.swatantra.focus.ACTION_STOP_WATCHDOG") {
-            runCatching { alarmManager.cancel(this) }
-            mainHandler.removeCallbacksAndMessages(null)
+        if ((intent?.action == ACTION_STOP_SERVICE || intent?.action == "in.swatantra.focus.ACTION_STOP_WATCHDOG") &&
+            !store.isStrictLockActive()
+        ) {
+            FocusAudioEngine.stop()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+
+        val session = store.syncAndGetFocusSession()
+        wasStrictLocked = session.strictLockbox || store.isMissionLockActive()
+        val audioActive = session.active && store.getAmbientAudioMode().name != "OFF"
+        if (audioActive) {
+            FocusAudioEngine.setMode(store.getAmbientAudioMode())
+        } else {
+            FocusAudioEngine.stop()
+        }
+
+        val notification = buildStatusNotification(session.active, session.strictLockbox, session.remainingMs, session.subject)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val type = if (audioActive) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            startForeground(NOTIFICATION_ID, notification, type)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        workerHandler.removeCallbacks(tickRunnable)
+        workerHandler.post(tickRunnable)
         return START_STICKY
     }
 
-    override fun onDestroy() {
-        runCatching { alarmManager.cancel(this) }
-        mainHandler.removeCallbacksAndMessages(null)
-        if (::ledger.isInitialized) {
-            ledger.close()
+    private fun performSanctuaryTick() {
+        val deCtx = createDeviceProtectedStorageContext()
+        val session = store.syncAndGetFocusSession()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        store.legacyLedger.recordHeartbeatTick(session.active, false, null)
+
+        // Meter daily Entertainment budget safely using UsageStats if permitted
+        val todayEntMs = UsageInsightsRepository.getTotalEntertainmentUsageMsToday(this)
+        if (!hasInitializedEntSample) {
+            val storedEntMs = store.legacyLedger.getEntertainmentUsedElapsedMs()
+            if (todayEntMs > storedEntMs) {
+                store.legacyLedger.recordEntertainmentUsageDelta(todayEntMs - storedEntMs)
+            }
+            lastEntUsageSampleMs = todayEntMs
+            hasInitializedEntSample = true
+        } else if (todayEntMs > lastEntUsageSampleMs) {
+            val delta = (todayEntMs - lastEntUsageSampleMs).coerceIn(0L, 60_000L)
+            store.legacyLedger.recordEntertainmentUsageDelta(delta)
+            lastEntUsageSampleMs = todayEntMs
         }
+
+        // Audio sync: automatically stops soundscape when focus countdown finishes
+        if (session.active) {
+            val mode = store.getAmbientAudioMode()
+            if (FocusAudioEngine.getCurrentMode() != mode) {
+                FocusAudioEngine.setMode(mode)
+            }
+        } else {
+            FocusAudioEngine.stop()
+        }
+
+        val nowStrictLocked = session.strictLockbox || store.isMissionLockActive()
+        // Optional DO super-shield enforcement (no-ops harmlessly on Play Store consumer installs)
+        if (nowStrictLocked) {
+            applyMissionLockAdultAndAntiBypassShield(this)
+            val whitelist = deCtx.getSharedPreferences("dynamic_study_whitelist_de", MODE_PRIVATE)
+                .getStringSet("study_pkgs", emptySet()) ?: emptySet()
+            classifier.enforceFocusPolicy(
+                whitelistedStudyApps = whitelist,
+                utilityApps = emptySet(),
+            )
+            wasStrictLocked = true
+        } else if (wasStrictLocked) {
+            wasStrictLocked = false
+            AtomicDeprovisionManager(deCtx).emergencyLiftLockdownKeepDeviceOwner()
+        }
+
+        // Keep VPN Shield alive if user consented & Adult Shield or Strict Lock is ON
+        if ((store.isAdultShieldEnabled() || nowStrictLocked) &&
+            !SafeStudyDnsVpnService.isVpnActive &&
+            android.net.VpnService.prepare(this) == null
+        ) {
+            runCatching {
+                startForegroundService(Intent(this, SafeStudyDnsVpnService::class.java).apply {
+                    action = SafeStudyDnsVpnService.ACTION_START_SHIELD
+                })
+            }
+        }
+
+        // Update notification
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.notify(
+            NOTIFICATION_ID,
+            buildStatusNotification(session.active, session.strictLockbox, session.remainingMs, session.subject),
+        )
+
+        // Stop watchdog cleanly when idle & Adult Shield off (low battery impact)
+        if (!session.active && !session.strictLockbox && !store.isAdultShieldEnabled()) {
+            workerHandler.removeCallbacks(tickRunnable)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        } else {
+            if (nowElapsed < 0) return
+        }
+    }
+
+    override fun onDestroy() {
+        if (::workerHandler.isInitialized) workerHandler.removeCallbacks(tickRunnable)
+        if (::workerThread.isInitialized) workerThread.quitSafely()
+        FocusAudioEngine.stop()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun createNotificationChannel() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Swatantra Focus Sanctuary",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Displays live Focus Lockbox countdown and Adult Shield status"
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun buildStatusNotification(
+        focusActive: Boolean,
+        strictLock: Boolean,
+        remainingMs: Long,
+        subject: String,
+    ): Notification {
+        val openApp = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val mins = (remainingMs / 60_000L).toInt()
+        val secs = ((remainingMs % 60_000L) / 1000L).toInt()
+        val title = when {
+            focusActive && strictLock -> "LOCKBOX ACTIVE: ${mins}m ${secs}s • $subject"
+            focusActive -> "FOCUS SESSION: ${mins}m ${secs}s • $subject"
+            strictLock -> "STRICT GUARD & ADULT SHIELD ON"
+            else -> "24x7 ADULT & REELS SHIELD ARMED"
+        }
+        val subtitle = buildString {
+            if (SafeStudyDnsVpnService.isVpnActive) append("DNS Shield ON • ")
+            append(if (strictLock) "Settings Uninstall Guard Locked" else "Tap to enter Focus Sanctuary")
+        }
+
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp)
+            .build()
+    }
 }

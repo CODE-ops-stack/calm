@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Swatantra Focus</string>
+    <string name="accessibility_service_description">Blocks distracting short-form feeds (YouTube Shorts, Instagram Reels, Facebook Reels, Snapchat Spotlight), guards active Strict Focus &amp; Guardian locks from bypass or impulse uninstall, enforces chosen app limits, and filters explicit browser queries completely on-device. No keystrokes or private messages are recorded or sent off-device.</string>
+</resources>

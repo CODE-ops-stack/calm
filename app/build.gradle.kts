@@ -11,9 +11,9 @@ android {
         applicationId = "in.swatantra.focus"
         minSdk = 30
         targetSdk = 35
-        versionCode = 710
-        versionName = "7.1.0-zero-harm"
-        resConfigs("en", "hi")
+        versionCode = 720
+        versionName = "8.0.0-play"
+        resourceConfigurations += listOf("en", "hi")
     }
 
     buildTypes {
@@ -35,13 +35,26 @@ android {
         jvmTarget = "17"
     }
     buildFeatures {
+        compose = true
         viewBinding = false
         buildConfig = false
+    }
+
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
     }
 }
 
 dependencies {
-    // Pure Android SDK bootclasspath only -- <1.2 MB APK, <15 MB RAM, 0% idle CPU
-    // JUnit4 for local JVM unit tests ONLY -- zero runtime APK dependency added
+    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+    implementation(composeBom)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
+    debugImplementation(composeBom)
+    debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }

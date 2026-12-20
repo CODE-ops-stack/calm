@@ -1,13 +1,10 @@
 package `in`.swatantra.focus.classifier
 
-import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -135,24 +132,7 @@ class StrictPlayStoreAppVerifier(context: Context) {
         } else {
             if (isDeviceOwner) {
                 runCatching { dpm.setApplicationHidden(admin, pkg, true) }
-            }
-            val callbackIntent = Intent(deContext, PackageInstallReceiver::class.java).apply {
-                action = "in.swatantra.focus.ACTION_UNINSTALL_STATUS"
-                setPackage(deContext.packageName)
-            }
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            val pendingIntent = PendingIntent.getBroadcast(
-                deContext,
-                pkg.hashCode(),
-                callbackIntent,
-                flags
-            )
-            runCatching {
-                pm.packageInstaller.uninstall(pkg, pendingIntent.intentSender)
+                runCatching { dpm.setPackagesSuspended(admin, arrayOf(pkg), true) }
             }
         }
     }
@@ -198,20 +178,4 @@ class StrictPlayStoreAppVerifier(context: Context) {
     }
 }
 
-class PackageInstallReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action ?: return
-        if (action == Intent.ACTION_PACKAGE_ADDED || action == Intent.ACTION_PACKAGE_REPLACED) {
-            val pkg = intent.data?.schemeSpecificPart ?: return
-            val pendingResult = goAsync()
-            Thread {
-                try {
-                    val verifier = StrictPlayStoreAppVerifier(context)
-                    verifier.handlePackageEvent(pkg)
-                } finally {
-                    pendingResult.finish()
-                }
-            }.start()
-        }
-    }
-}
+

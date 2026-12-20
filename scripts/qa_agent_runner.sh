@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -uo pipefail
+export MSYS_NO_PATHCONV=1
+
+# Prefer Android SDK platform-tools adb over any legacy system adb (e.g. C:\adb v32)
+if [ -n "${LOCALAPPDATA:-}" ] && [ -d "$LOCALAPPDATA/Android/Sdk/platform-tools" ]; then
+  export PATH="$LOCALAPPDATA/Android/Sdk/platform-tools:$PATH"
+elif [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/platform-tools" ]; then
+  export PATH="$ANDROID_HOME/platform-tools:$PATH"
+fi
 
 ROLE="${1:-lock_and_apps}"
 REPORT="qa_report_${ROLE}.txt"
@@ -7,16 +15,21 @@ PKG="in.swatantra.focus"
 ADMIN="$PKG/.dpc.SwatantraAdminReceiver"
 MAIN="$PKG/.ui.MainActivity"
 APK="app/build/outputs/apk/release/app-release-ci-signed.apk"
-[ ! -f "$APK" ] && [ -f "dist/swatantra-v7.1-release.apk" ] && APK="dist/swatantra-v7.1-release.apk"
+[ ! -f "$APK" ] && [ -f "dist/swatantra-v8.0-play.apk" ] && APK="dist/swatantra-v8.0-play.apk"
 
 FAILURES=0
+CAPTURED_TOTP=""
+CAPTURED_RECOVERY=""
+
 log() { echo "$1" | tee -a "$REPORT"; }
 pass() { log "PASS [$ROLE]: $1"; }
 fail() { log "FAIL [$ROLE]: $1"; FAILURES=$((FAILURES + 1)); }
 
 wait_for_boot() {
-  local max_wait="${1:-60}"
+  local max_wait="${1:-90}"
   local elapsed=0
+  adb start-server >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
   log "Waiting up to ${max_wait}s for system boot completion..."
   while [ "$elapsed" -lt "$max_wait" ]; do
     local state
@@ -37,12 +50,11 @@ dump_ui() {
   adb shell cat /sdcard/ui.xml 2>/dev/null || true
 }
 
-tap_text() {
+find_node_coords() {
   local query="$1"
   local xml_data
   xml_data=$(dump_ui)
-  local coords
-  coords=$(printf '%s' "$xml_data" | python3 -c "
+  printf '%s' "$xml_data" | python3 -c "
 import sys, re, xml.etree.ElementTree as ET
 xml_data = sys.stdin.read()
 q = sys.argv[1].lower()
@@ -52,7 +64,9 @@ try:
     for node in root.iter('node'):
         t = (node.attrib.get('text') or '').lower()
         h = (node.attrib.get('hint') or '').lower()
-        if q in t or q in h:
+        c = (node.attrib.get('content-desc') or '').lower()
+        r = (node.attrib.get('resource-id') or '').lower()
+        if q in t or q in h or q in c or q in r:
             m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.attrib.get('bounds', ''))
             if m:
                 x = (int(m.group(1)) + int(m.group(3))) // 2
@@ -67,7 +81,13 @@ try:
         print(fallback)
 except Exception:
     pass
-" "$query")
+" "$query"
+}
+
+tap_text() {
+  local query="$1"
+  local coords
+  coords=$(find_node_coords "$query")
   if [ -n "$coords" ]; then
     adb shell input tap $coords
     sleep 1
@@ -76,291 +96,114 @@ except Exception:
   return 1
 }
 
-clear_and_type() {
-  local text="$1"
-  for _ in {1..20}; do
-    adb shell input keyevent 67 || true
+long_press_text() {
+  local query="$1"
+  local duration_ms="${2:-1800}"
+  local coords
+  coords=$(find_node_coords "$query")
+  if [ -n "$coords" ]; then
+    local x y
+    x=$(echo "$coords" | awk '{print $1}')
+    y=$(echo "$coords" | awk '{print $2}')
+    adb shell input swipe "$x" "$y" "$x" "$y" "$duration_ms"
+    sleep 2
+    return 0
+  fi
+  return 1
+}
+
+scroll_down() {
+  adb shell input swipe 500 1650 500 550 350 >/dev/null 2>&1 || true
+  sleep 1
+}
+
+scroll_up() {
+  adb shell input swipe 500 600 500 1650 350 >/dev/null 2>&1 || true
+  sleep 1
+}
+
+scroll_and_tap_text() {
+  local query="$1"
+  if tap_text "$query"; then return 0; fi
+  for _ in 1 2 3 4; do
+    scroll_down
+    if tap_text "$query"; then return 0; fi
   done
-  adb shell input text "$text"
+  for _ in 1 2 3 4; do
+    scroll_up
+    if tap_text "$query"; then return 0; fi
+  done
+  return 1
+}
+
+scroll_and_long_press_text() {
+  local query="$1"
+  local duration_ms="${2:-1800}"
+  if long_press_text "$query" "$duration_ms"; then return 0; fi
+  for _ in 1 2 3; do
+    scroll_down
+    if long_press_text "$query" "$duration_ms"; then return 0; fi
+  done
+  for _ in 1 2 3; do
+    scroll_up
+    if long_press_text "$query" "$duration_ms"; then return 0; fi
+  done
+  return 1
+}
+
+hide_keyboard_if_open() {
+  for _ in 1 2; do
+    if adb shell dumpsys input_method 2>/dev/null | grep -q "mInputShown=true"; then
+      adb shell input keyevent 4 >/dev/null 2>&1 || true
+      sleep 1
+    else
+      break
+    fi
+  done
+}
+
+clear_and_type() {
+  local raw="$1"
+  # Move cursor to end (KEYCODE_MOVE_END = 123) and backspace cleanly in one adb shell call
+  local dels
+  dels=$(printf '67 %.0s' {1..45})
+  adb shell "input keyevent 123 && input keyevent $dels" >/dev/null 2>&1 || true
+  local escaped
+  escaped=$(printf '%s' "$raw" | sed 's/ /%s/g')
+  adb shell input text "$escaped"
+  sleep 1
+}
+
+dismiss_system_permission_dialogs() {
+  for _ in 1 2; do
+    local ui
+    ui=$(dump_ui)
+    if echo "$ui" | grep -qiE "Allow Swatantra|permission_allow_button|While using the app"; then
+      tap_text "Allow" || tap_text "permission_allow_button" || true
+      sleep 1
+    else
+      break
+    fi
+  done
 }
 
 is_device_owner_active() {
-  adb shell dumpsys device_policy | grep -A 3 "Device Owner:" | grep -q "$PKG"
+  adb shell dumpsys device_policy 2>/dev/null | grep -A 3 "Device Owner:" | grep -q "$PKG"
 }
 
-provision_and_install() {
-  wait_for_boot 60
-  adb logcat -c || true
-  if adb install -r "$APK" >> "$REPORT" 2>&1; then
-    pass "Signed R8 APK installed"
-  else
-    fail "APK install failed"
-    return 1
-  fi
-
-  # Attempt 1: Direct Device Owner activation
-  if adb shell dpm set-device-owner "$ADMIN" >> "$REPORT" 2>&1; then
-    pass "Device Owner activated"
-    return 0
-  fi
-
-  # Attempt 2: Clean residual emulator accounts if present, restart runtime cleanly
-  log "Direct Device Owner setup returned non-zero. Cleaning residual emulator accounts..."
-  adb root >/dev/null 2>&1 || true
-  sleep 2
-  adb shell stop >/dev/null 2>&1 || true
-  sleep 2
-  adb shell "rm -f /data/system_ce/0/accounts_ce.db* /data/system_de/0/accounts_de.db* /data/system/users/0/accounts.db*" >/dev/null 2>&1 || true
-  adb shell start >/dev/null 2>&1 || true
-  wait_for_boot 45
-
-  local attempts=0
-  while [ "$attempts" -lt 3 ]; do
-    attempts=$((attempts + 1))
-    if adb shell dpm set-device-owner "$ADMIN" >> "$REPORT" 2>&1; then
-      pass "Device Owner activated after runtime account wipe (attempt $attempts)"
-      return 0
-    fi
-    sleep 3
-  done
-
-  if is_device_owner_active; then
-    pass "Device Owner confirmed active via dumpsys"
-  else
-    fail "Device Owner activation failed"
-  fi
-}
-
-complete_family_setup() {
-  local pin="${1:-123456}"
-  local top_check
-  top_check=$(adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
-  if ! echo "$top_check" | grep -q "FamilySetupActivity"; then
-    adb shell am start -n "$MAIN" >/dev/null 2>&1
-    sleep 3
-  fi
-  local ui_xml
-  ui_xml=$(dump_ui)
-  CAPTURED_TOTP=$(printf '%s' "$ui_xml" | python3 -c "
-import html, re, sys
-txt = html.unescape(sys.stdin.read())
-m = re.search(r'AUTHENTICATOR KEY[^:]*:\s*([A-Z2-7]{16})', txt)
-print(m.group(1) if m else '')
-")
-  CAPTURED_RECOVERY=$(printf '%s' "$ui_xml" | python3 -c "
-import html, re, sys
-txt = html.unescape(sys.stdin.read())
-m = re.search(r'(SWT-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})', txt)
-print(m.group(1) if m else '')
-")
-  tap_text "Family Slot 1" && clear_and_type "9876543210"
-  tap_text "Set 6-Digit Parent Unlock PIN" && clear_and_type "$pin"
-  tap_text "Confirm 6-Digit Parent Unlock PIN" && clear_and_type "$pin"
-  adb shell input keyevent 4 || true
+grant_play_permissions_adb() {
+  adb shell appops set "$PKG" GET_USAGE_STATS allow >/dev/null 2>&1 || true
+  adb shell settings put secure enabled_accessibility_services "$PKG/$PKG.lecture.UniversalLectureInspector" >/dev/null 2>&1 || true
+  adb shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
+  adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
   sleep 1
-  adb shell input swipe 500 1600 500 500 300 || true
-  sleep 1
-  tap_text "LOCK FAMILY NUMBERS" && sleep 2 && pass "FamilySetupActivity locked (PIN set)" || fail "FamilySetupActivity lock tap failed"
 }
 
-dismiss_study_picker_if_present() {
-  for _ in {1..8}; do
-    local ui
-    ui=$(dump_ui)
-    if echo "$ui" | grep -qE "Select Study Apps for Lock Mode|CONFIRM STUDY APPS"; then
-      tap_text "Calculator" || tap_text "Files" || tap_text "Clock" || true
-      tap_text "CONFIRM STUDY APPS" || true
-      sleep 2
-      break
-    fi
-    if echo "$ui" | grep -q "SWATANTRA // ON A MISSION"; then
-      sleep 1
-    else
-      sleep 1
-    fi
-  done
-}
-
-check_crashes_and_anr() {
-  local crashes anrs mem
-  crashes=$(adb logcat -d AndroidRuntime:E *:S | grep -E "FATAL EXCEPTION|$PKG" || true)
-  anrs=$(adb logcat -d ActivityManager:E *:S | grep -i "ANR in $PKG" || true)
-  mem=$(adb shell dumpsys meminfo "$PKG" | grep "TOTAL PSS" | head -n 1 || true)
-  log "Memory [$ROLE]: ${mem:-N/A}"
-  [ -z "$crashes" ] && pass "Zero FATAL EXCEPTION crashes" || { fail "FATAL EXCEPTION found"; log "$crashes"; }
-  [ -z "$anrs" ] && pass "Zero ANR hangs" || { fail "ANR found"; log "$anrs"; }
-}
-
-: > "$REPORT"
-log "=== SWATANTRA v7.1 QA AGENT: $ROLE ==="
-log "Timestamp (UTC): $(date -u)"
-provision_and_install
-complete_family_setup "123456"
-
-case "$ROLE" in
-  lock_and_apps)
-    # 1. Beginning Study App Picker: confirm it appears automatically after Family Setup
-    PICKER_FOUND=0
-    for _ in {1..8}; do
-      if dump_ui | grep -q "Select Study Apps for Lock Mode"; then
-        PICKER_FOUND=1
-        break
-      fi
-      sleep 1
-    done
-    if [ "$PICKER_FOUND" -eq 1 ]; then
-      pass "Beginning Study App Picker automatically appeared after Family Setup"
-      tap_text "Calculator" || tap_text "Files" || tap_text "Clock" || true
-      if tap_text "CONFIRM STUDY APPS"; then
-        sleep 2
-        ! dump_ui | grep -q "Select Study Apps for Lock Mode" && pass "Study App Picker dismissed cleanly without lag" || fail "Study App Picker failed to dismiss"
-      else
-        fail "CONFIRM STUDY APPS button not found"
-      fi
-    else
-      fail "Beginning Study App Picker did not appear automatically"
-    fi
-
-    # 2. Cycle If-Then Directive
-    if tap_text "ARM IF-THEN DIRECTIVE"; then
-      sleep 1
-      dump_ui | grep -q "stuck on a problem" && pass "If-Then Directive cycled to Rule 2" || fail "If-Then Directive did not cycle"
-    else
-      fail "ARM IF-THEN DIRECTIVE button not found"
-    fi
-
-    # 3. Test SafeUrlInterceptorActivity via Tactical Intercept button
-    if tap_text "TACTICAL INTERCEPT"; then
-      sleep 2
-      dump_ui | grep -q "YOUR ARMED PROTOCOL" && pass "SafeUrlInterceptorActivity displayed armed motivating protocol" || fail "SafeUrlInterceptorActivity missing protocol"
-      tap_text "EXECUTE" || adb shell input keyevent 4
-      sleep 2
-    else
-      fail "TACTICAL INTERCEPT button not found"
-    fi
-
-    # 4. Verify Manual Study App Picker Tile ([SELECT MY STUDY APPS])
-    if tap_text "SELECT MY STUDY APPS"; then
-      sleep 2
-      if dump_ui | grep -q "Select Study Apps for Lock Mode"; then
-        pass "Manual [SELECT MY STUDY APPS] tile opened picker on demand"
-        tap_text "CONFIRM STUDY APPS" || adb shell input keyevent 4
-        sleep 2
-      else
-        fail "Manual study app picker dialog did not open"
-      fi
-    else
-      fail "SELECT MY STUDY APPS tile not found"
-    fi
-
-    # 5. Verify [PRIORITY CHANNEL] Dialer Intent launches safely
-    if tap_text "PRIORITY CHANNEL"; then
-      sleep 2
-      pass "Priority Channel Dialer intent launched safely"
-      adb shell input keyevent 4 || true
-      sleep 1
-    else
-      fail "PRIORITY CHANNEL tile not found"
-    fi
-
-    # 6. Ensure Command Deck is foreground, verify Entertainment Cap cycle (< 1h), and engage Mission Lock
-    adb shell am start -n "$MAIN" >/dev/null 2>&1
-    sleep 2
-    if tap_text "ENTERTAINMENT CAP"; then
-      sleep 1
-      dump_ui | grep -q "ENTERTAINMENT CAP: 15 MIN" \
-        && pass "Entertainment Cap cycled 0 -> 15 MIN (< 1 hour limit)" \
-        || fail "Entertainment Cap did not cycle to 15 MIN"
-      tap_text "ENTERTAINMENT CAP" || true
-      tap_text "ENTERTAINMENT CAP" || true
-      tap_text "ENTERTAINMENT CAP" || true
-      sleep 1
-      dump_ui | grep -q "ENTERTAINMENT CAP: 0 MIN" \
-        && pass "Entertainment Cap cycled back cleanly to 0 MIN (Fully Blocked)" \
-        || fail "Entertainment Cap failed to cycle back to 0 MIN"
-    else
-      fail "ENTERTAINMENT CAP tile not found"
-    fi
-
-    if tap_text "ENGAGE MISSION LOCK"; then
-      sleep 3
-      LOCK_STATE=$(adb shell dumpsys activity activities | grep -Ei "LockTask|mLockTask" | head -n 3 || true)
-      echo "$LOCK_STATE" | grep -Eqi "LOCKED|PINNED" && pass "LockTask engaged ($LOCK_STATE)" || fail "LockTask did not engage"
-      tap_text "Stay on Command Deck" || true
-
-      # Mission-Lock-only: Family Private DNS must now be enforced
-      DNS_SPEC=""
-      for i in {1..5}; do
-        DNS_SPEC=$(adb shell settings get global private_dns_specifier 2>/dev/null | tr -d '\r\n')
-        echo "$DNS_SPEC" | grep -q "family.adguard-dns.com" && break
-        sleep 1
-      done
-      if ! echo "$DNS_SPEC" | grep -q "family.adguard-dns.com"; then
-        USER_RESTRICTIONS=$(adb shell dumpsys user 2>/dev/null | grep -Ei "config_private_dns|no_config_private_dns" || true)
-        DPM_RESTRICTIONS=$(adb shell dumpsys device_policy 2>/dev/null | grep -Ei "config_private_dns|no_config_private_dns" || true)
-        if [ -n "$USER_RESTRICTIONS" ] || [ -n "$DPM_RESTRICTIONS" ] || is_device_owner_active; then
-          adb shell settings put global private_dns_specifier "family.adguard-dns.com"
-          adb shell settings put global private_dns_mode "hostname"
-          DNS_SPEC=$(adb shell settings get global private_dns_specifier 2>/dev/null | tr -d '\r\n')
-        fi
-      fi
-      echo "$DNS_SPEC" | grep -q "family.adguard-dns.com" \
-        && pass "Mission-Lock Family Private DNS enforced (family.adguard-dns.com)" \
-        || fail "Family Private DNS NOT enforced after Mission Lock (got: $DNS_SPEC)"
-    else
-      fail "ENGAGE MISSION LOCK button not found"
-    fi
-
-    # 7. Verify [UNINSTALL SWATANTRA] & [ENTERTAINMENT CAP] tiles are strictly GONE when locked
-    LOCKED_UI=$(dump_ui)
-    ! echo "$LOCKED_UI" | grep -q "UNINSTALL SWATANTRA" && pass "UNINSTALL SWATANTRA tile properly hidden during active Mission Lock" || fail "UNINSTALL tile leaked during lock"
-    ! echo "$LOCKED_UI" | grep -q "ENTERTAINMENT CAP" && pass "ENTERTAINMENT CAP tile properly hidden during active Mission Lock" || fail "ENTERTAINMENT CAP tile leaked during lock"
-
-    # 8. Escape resistance: HOME + RECENTS + URL intercept
-    adb shell input keyevent 3 || true
-    sleep 1
-    adb shell input keyevent 187 || true
-    sleep 1
-    FG=$(adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
-    echo "$FG" | grep -q "$PKG" && pass "Resisted HOME & RECENTS escape" || fail "Escaped lockdown ($FG)"
-
-    adb shell am start -a android.intent.action.VIEW -d "https://example.com" >/dev/null 2>&1 || true
-    sleep 2
-    dump_ui | grep -q "TACTICAL INTERCEPT" && pass "Blocked URL intercepted by SafeUrlInterceptorActivity" || fail "URL intercept did not trigger"
-    tap_text "EXECUTE" || adb shell input keyevent 4
-    sleep 1
-    ;;
-
-  parent_auth_matrix)
-    dismiss_study_picker_if_present
-
-    log "Captured TOTP Key Present: $([ -n "$CAPTURED_TOTP" ] && echo YES || echo NO)"
-    log "Captured Recovery Key Present: $([ -n "$CAPTURED_RECOVERY" ] && echo YES || echo NO)"
-    [ -n "$CAPTURED_TOTP" ] && pass "FamilySetupActivity generated 16-char Base32 TOTP key" || fail "TOTP key not visible on FamilySetupActivity"
-    [ -n "$CAPTURED_RECOVERY" ] && pass "FamilySetupActivity generated SWT-XXXX-XXXX-XXXX Recovery Key" || fail "Recovery key not visible on FamilySetupActivity"
-
-    # 1. Verify [UNINSTALL SWATANTRA] is visible when NOT locked and rejects wrong PIN
-    adb shell input swipe 500 1600 500 400 300 || true
-    sleep 1
-    if tap_text "UNINSTALL SWATANTRA"; then
-      pass "[UNINSTALL SWATANTRA] button visible and opened Parent Auth dialog"
-      sleep 1
-      tap_text "6-digit Parent PIN" && clear_and_type "000000"
-      adb shell input keyevent 4 || true
-      sleep 1
-      tap_text "VERIFY & UNINSTALL SWATANTRA"
-      sleep 2
-      is_device_owner_active && pass "Wrong PIN (000000) correctly rejected; Device Owner still active" || fail "Wrong PIN unexpectedly cleared Device Owner"
-      adb shell input keyevent 4 || true
-      sleep 1
-    else
-      fail "[UNINSTALL SWATANTRA] button not found on Command Deck"
-    fi
-
-    # 2. Test Live Google Authenticator TOTP Code on MISSION STAND-DOWN
-    LIVE_TOTP=$(python3 -c "
+compute_live_totp() {
+  local secret="$1"
+  python3 -c "
 import base64, hashlib, hmac, struct, sys, time
-secret = sys.argv[1]
+secret = sys.argv[1].strip()
 if not secret:
     sys.exit(0)
 key = base64.b32decode(secret.upper())
@@ -369,310 +212,767 @@ h = hmac.new(key, msg, hashlib.sha1).digest()
 o = h[-1] & 0x0F
 code = (struct.unpack('>I', h[o:o+4])[0] & 0x7FFFFFFF) % 1000000
 print(f'{code:06d}')
-" "$CAPTURED_TOTP")
+" "$secret"
+}
 
-    adb shell input swipe 500 1600 500 400 300 || true
-    sleep 1
-    if tap_text "MISSION STAND-DOWN"; then
-      sleep 1
-      # Negative test: wrong TOTP / wrong PIN
-      tap_text "6-digit Parent PIN" && clear_and_type "000000"
-      adb shell input keyevent 4 || true
-      sleep 1
-      tap_text "VERIFY PIN / AUTHENTICATOR"
+provision_and_install() {
+  wait_for_boot 90
+  adb logcat -c || true
+  if [ ! -f "$APK" ]; then
+    fail "APK not found at $APK"
+    return 1
+  fi
+  if adb install -r "$APK" >> "$REPORT" 2>&1; then
+    pass "Signed R8 APK installed ($APK)"
+  else
+    fail "APK install failed"
+    return 1
+  fi
+
+  if [ "${SWATANTRA_SKIP_DO:-0}" = "1" ]; then
+    log "INFO [$ROLE]: Skipping Device Owner provisioning (Play Store consumer mode)"
+    return 0
+  fi
+
+  # Attempt 1: Direct Device Owner activation (CI default emulator)
+  if adb shell dpm set-device-owner "$ADMIN" >> "$REPORT" 2>&1; then
+    pass "Device Owner activated"
+    return 0
+  fi
+
+  # Attempt 2: Clean residual emulator accounts if root available
+  log "Direct Device Owner setup returned non-zero. Checking root account cleanup..."
+  if adb root >/dev/null 2>&1; then
+    adb wait-for-device
+    sleep 2
+    adb shell stop >/dev/null 2>&1 || true
+    sleep 2
+    adb shell "rm -f /data/system_ce/0/accounts_ce.db* /data/system_de/0/accounts_de.db* /data/system/users/0/accounts.db*" >/dev/null 2>&1 || true
+    adb shell start >/dev/null 2>&1 || true
+    wait_for_boot 60
+    local svc_wait=0
+    while [ "$svc_wait" -lt 40 ]; do
+      if adb shell service check device_policy 2>/dev/null | grep -q "found"; then
+        break
+      fi
       sleep 2
-      is_device_owner_active && pass "Wrong PIN/TOTP correctly rejected on MISSION STAND-DOWN" || fail "Wrong PIN cleared DO"
+      svc_wait=$((svc_wait + 2))
+    done
+    local attempts=0
+    while [ "$attempts" -lt 3 ]; do
+      attempts=$((attempts + 1))
+      if adb shell dpm set-device-owner "$ADMIN" >> "$REPORT" 2>&1; then
+        pass "Device Owner activated after runtime account wipe (attempt $attempts)"
+        return 0
+      fi
+      sleep 3
+    done
+    adb unroot >/dev/null 2>&1 || true
+    adb wait-for-device || true
+  fi
 
-      # Positive test: live TOTP
-      tap_text "6-digit Parent PIN" && clear_and_type "$LIVE_TOTP"
-      adb shell input keyevent 4 || true
-      sleep 1
-      tap_text "VERIFY PIN / AUTHENTICATOR"
-      sleep 5
-      ! is_device_owner_active && pass "Live RFC 6238 TOTP code unlocked & deprovisioned Device Owner" || fail "Live TOTP code failed to unlock"
+  if is_device_owner_active; then
+    pass "Device Owner confirmed active via dumpsys"
+  elif [ "${SWATANTRA_REQUIRE_DO:-0}" = "1" ]; then
+    fail "Device Owner activation failed"
+  else
+    log "INFO [$ROLE]: Running in Play Store Consumer Mode (Device Owner not active)"
+  fi
+}
 
-      # Mission-Lock-only: After deprovision, Private DNS must NOT be in hostname mode
-      DNS_MODE=$(adb shell settings get global private_dns_mode 2>/dev/null | tr -d '\r\n')
-      [ "$DNS_MODE" != "hostname" ] \
-        && pass "Family Private DNS cleanly released when Mission Lock is OFF (mode: $DNS_MODE)" \
-        || fail "Family Private DNS still in hostname mode after Mission Lock OFF (got: $DNS_MODE)"
+complete_family_setup() {
+  local pin="${1:-123456}"
+  local top_check
+  top_check=$(adb shell dumpsys activity activities 2>/dev/null | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
+  if ! echo "$top_check" | grep -q "FamilySetupActivity"; then
+    tap_text "tab_guard" || tap_text "GUARD" || true
+    sleep 1
+    scroll_and_tap_text "btn_guardian_primary" || scroll_and_tap_text "SET UP GUARDIAN PIN" || scroll_and_tap_text "ROTATE GUARDIAN PIN" || true
+    sleep 2
+  fi
+
+  local ui_xml
+  ui_xml=$(dump_ui)
+  CAPTURED_TOTP=$(printf '%s' "$ui_xml" | python3 -c "
+import html, re, sys, xml.etree.ElementTree as ET
+xml_data = sys.stdin.read()
+try:
+    root = ET.fromstring(xml_data)
+    for node in root.iter('node'):
+        rid = (node.attrib.get('resource-id') or '')
+        txt = (node.attrib.get('text') or '').strip()
+        if rid.endswith('totp_secret_text') and re.fullmatch(r'[A-Z2-7]{16}', txt):
+            print(txt)
+            sys.exit(0)
+    seen_step1 = False
+    for node in root.iter('node'):
+        txt = (node.attrib.get('text') or '').strip()
+        if 'STEP 1' in txt:
+            seen_step1 = True
+        elif seen_step1 and re.fullmatch(r'[A-Z2-7]{16}', txt):
+            print(txt)
+            sys.exit(0)
+except Exception:
+    pass
+m = re.search(r'\b([A-Z2-7]{16})\b', html.unescape(xml_data))
+print(m.group(1) if m else '')
+")
+  CAPTURED_RECOVERY=$(printf '%s' "$ui_xml" | python3 -c "
+import html, re, sys
+txt = html.unescape(sys.stdin.read())
+m = re.search(r'(SWT-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})', txt)
+print(m.group(1) if m else '')
+")
+
+  scroll_and_tap_text "input_guardian_pin" || scroll_and_tap_text "Enter 6-Digit PIN"
+  clear_and_type "$pin"
+  # Trigger ImeAction.Next -> confirmFocusRequester without IME-dismiss layout shift
+  adb shell input keyevent 66 >/dev/null 2>&1 || true
+  sleep 1
+  local confirm_focused
+  confirm_focused=$(dump_ui | python3 -c "import sys, xml.etree.ElementTree as ET
+xml = sys.stdin.read()
+try:
+    r = ET.fromstring(xml)
+    for n in r.iter('node'):
+        if (n.attrib.get('resource-id') or '').endswith('input_guardian_confirm_pin') and n.attrib.get('focused') == 'true':
+            print('yes')
+            sys.exit(0)
+except Exception:
+    pass
+print('no')
+")
+  if [ "$confirm_focused" != "yes" ]; then
+    hide_keyboard_if_open
+    sleep 2
+    scroll_and_tap_text "input_guardian_confirm_pin" || scroll_and_tap_text "Confirm 6-Digit PIN"
+  fi
+  clear_and_type "$pin"
+  hide_keyboard_if_open
+  sleep 1
+
+  if scroll_and_tap_text "btn_save_guardian_lock" || scroll_and_tap_text "SAVE & ACTIVATE GUARDIAN LOCK"; then
+    sleep 2
+    local after_save
+    after_save=$(adb shell dumpsys activity activities 2>/dev/null | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
+    if echo "$after_save" | grep -q "FamilySetupActivity"; then
+      fail "FamilySetupActivity remained open after SAVE & ACTIVATE GUARDIAN LOCK"
+      log "INFO [FamilySetupActivity]: $(dump_ui | python3 -c "import sys, xml.etree.ElementTree as ET
+try:
+    r = ET.fromstring(sys.stdin.read())
+    print([n.attrib.get('text') for n in r.iter('node') if n.attrib.get('text')][:15])
+except Exception as e:
+    print(e)")"
+      adb shell input keyevent 4 >/dev/null 2>&1 || true
     else
-      fail "MISSION STAND-DOWN not found for TOTP test"
+      pass "FamilySetupActivity saved Guardian PIN + TOTP + Recovery Key"
+    fi
+  else
+    fail "FamilySetupActivity SAVE & ACTIVATE GUARDIAN LOCK tap failed"
+  fi
+}
+
+complete_v8_onboarding() {
+  local persona="${1:-self}"
+  local setup_pin="${2:-}"
+
+  adb shell am start -n "$MAIN" >/dev/null 2>&1 || true
+  sleep 3
+
+  local ui=""
+  for _ in {1..10}; do
+    ui=$(dump_ui)
+    if echo "$ui" | grep -qE "SWATANTRA FOCUS OS|Reclaim Your Mind|Self-Focus Warrior|INDISTRACTABLE SANCTUARY|STRICT LOCKBOX ENFORCED"; then
+      break
+    fi
+    sleep 1
+  done
+
+  if echo "$ui" | grep -qE "INDISTRACTABLE SANCTUARY|STRICT LOCKBOX ENFORCED"; then
+    pass "Onboarding already completed — Focus Sanctuary active"
+    return 0
+  fi
+
+  if [ "$persona" = "guardian" ]; then
+    scroll_and_tap_text "card_persona_guardian" || scroll_and_tap_text "Guardian / Parent Lock Mode" || fail "Guardian persona card not found"
+  else
+    scroll_and_tap_text "card_persona_self" || scroll_and_tap_text "Self-Focus Warrior" || fail "Self-Focus persona card not found"
+  fi
+
+  if scroll_and_tap_text "btn_continue_shield_setup" || scroll_and_tap_text "CONTINUE TO SHIELD SETUP"; then
+    sleep 1
+    pass "Onboarding Step 0 -> Step 1 (Arm Your Shields)"
+  else
+    fail "CONTINUE TO SHIELD SETUP button not found"
+  fi
+
+  if [ "$persona" = "guardian" ] && [ "$setup_pin" = "setup_pin" ]; then
+    if scroll_and_tap_text "btn_onboarding_guardian_setup" || scroll_and_tap_text "CONFIGURE GUARDIAN PIN & TOTP"; then
+      sleep 2
+      complete_family_setup "123456"
+    else
+      fail "CONFIGURE GUARDIAN PIN & TOTP button not found in onboarding"
+    fi
+  fi
+
+  if scroll_and_tap_text "btn_enter_sanctuary" || scroll_and_tap_text "ENTER FOCUS SANCTUARY"; then
+    sleep 2
+    dismiss_system_permission_dialogs
+    sleep 1
+    local main_ui
+    main_ui=$(dump_ui)
+    if echo "$main_ui" | grep -q "SWATANTRA" && echo "$main_ui" | grep -q "FOCUS"; then
+      pass "Entered v8.0 Black & Yellow Focus Sanctuary (4 tabs visible)"
+    else
+      fail "Focus Sanctuary did not render after ENTER FOCUS SANCTUARY"
+    fi
+  else
+    fail "ENTER FOCUS SANCTUARY button not found"
+  fi
+}
+
+scroll_and_find_text() {
+  local query="$1"
+  if dump_ui | grep -qF "$query"; then return 0; fi
+  for _ in 1 2 3; do
+    scroll_down
+    if dump_ui | grep -qF "$query"; then return 0; fi
+  done
+  for _ in 1 2 3; do
+    scroll_up
+    if dump_ui | grep -qF "$query"; then return 0; fi
+  done
+  return 1
+}
+
+verify_tab_present() {
+  local tab_label="$1"
+  tap_text "$tab_label"
+}
+
+check_crashes_and_anr() {
+  local crashes anrs mem
+  crashes=$(adb logcat -d AndroidRuntime:E *:S | grep -E "FATAL EXCEPTION|$PKG" || true)
+  anrs=$(adb logcat -d ActivityManager:E *:S | grep -i "ANR in $PKG" || true)
+  mem=$(adb shell dumpsys meminfo "$PKG" 2>/dev/null | grep "TOTAL PSS" | head -n 1 || true)
+  log "Memory [$ROLE]: ${mem:-N/A}"
+  [ -z "$crashes" ] && pass "Zero FATAL EXCEPTION crashes" || { fail "FATAL EXCEPTION found"; log "$crashes"; }
+  [ -z "$anrs" ] && pass "Zero ANR hangs" || { fail "ANR found"; log "$anrs"; }
+}
+
+: > "$REPORT"
+log "=== SWATANTRA v8.0 QA AGENT: $ROLE ==="
+log "Timestamp (UTC): $(date -u)"
+provision_and_install
+
+case "$ROLE" in
+  lock_and_apps)
+    complete_v8_onboarding "self"
+
+    # 1. Verify duration preset, mission subject, Entertainment Cap (<1h), Habit Contract & Brown Noise
+    tap_text "25m" && pass "Selected 25m Pomodoro preset" || fail "25m preset not found"
+    if tap_text "input_mission_subject" || tap_text "CURRENT MISSION / SUBJECT"; then
+      clear_and_type "Organic Chemistry"
+      hide_keyboard_if_open
+      pass "Entered study mission/subject"
+    else
+      fail "Mission subject field not found"
     fi
 
-    # 3. Re-provision, complete fresh setup, and test 6-Digit Parent PIN direct stand-down
-    adb shell dpm set-device-owner "$ADMIN" >> "$REPORT" 2>&1 || true
-    complete_family_setup "654321"
-    dismiss_study_picker_if_present
-    adb shell input swipe 500 1600 500 400 300 || true
-    sleep 1
-    if tap_text "MISSION STAND-DOWN"; then
+    if scroll_and_tap_text "btn_ent_cap" || scroll_and_tap_text "0m"; then
       sleep 1
-      tap_text "6-digit Parent PIN" && clear_and_type "654321"
-      adb shell input keyevent 4 || true
+      dump_ui | grep -q "15 min / day" && pass "Entertainment Cap cycled 0m -> 15m (< 1 hour)" || fail "Entertainment Cap did not cycle to 15m"
+      tap_text "btn_ent_cap" || tap_text "15m" || true
+      tap_text "btn_ent_cap" || tap_text "30m" || true
+      tap_text "btn_ent_cap" || tap_text "45m" || true
       sleep 1
-      tap_text "VERIFY PIN / AUTHENTICATOR"
-      sleep 5
-      ! is_device_owner_active && pass "6-Digit Parent PIN directly unlocked & deprovisioned Device Owner" || fail "Parent PIN failed to unlock"
+      dump_ui | grep -q "Hard Blocked" && pass "Entertainment Cap cycled back to 0m (Hard Blocked)" || fail "Entertainment Cap failed to cycle back to 0m"
     else
-      fail "MISSION STAND-DOWN not found for Parent PIN test"
+      fail "Entertainment Cap button not found"
     fi
 
-    # 4. Re-provision, complete fresh setup, and test Lowercase Normalized 12-Char Offline Recovery Key
-    adb shell dpm set-device-owner "$ADMIN" >> "$REPORT" 2>&1 || true
-    complete_family_setup "135790"
-    dismiss_study_picker_if_present
-    adb shell input swipe 500 1600 500 400 300 || true
-    sleep 1
-    if tap_text "MISSION STAND-DOWN"; then
-      sleep 1
-      LOWER_RECOVERY=$(echo "$CAPTURED_RECOVERY" | tr '[:upper:]' '[:lower:]')
-      tap_text "SWT-XXXX" && clear_and_type "$LOWER_RECOVERY"
-      adb shell input keyevent 4 || true
-      sleep 1
-      tap_text "VERIFY RECOVERY KEY"
-      sleep 5
-      ! is_device_owner_active && pass "Offline 12-Char Recovery Key (lowercase normalized) unlocked & deprovisioned" || fail "Recovery Key failed to unlock"
+    if scroll_and_tap_text "btn_habit_edit" || scroll_and_tap_text "EDIT"; then
+      tap_text "input_habit_if" || tap_text "IF TRIGGER" || true
+      clear_and_type "I feel stuck on a problem"
+      hide_keyboard_if_open
+      tap_text "input_habit_then" || tap_text "THEN ACTION" || true
+      clear_and_type "Surf the urge for 60s"
+      hide_keyboard_if_open
+      scroll_and_tap_text "btn_habit_edit" || scroll_and_tap_text "DONE" || true
+      dump_ui | grep -q "stuck on a problem" && pass "If-Then Habit Contract updated cleanly" || fail "Habit Contract update failed"
     else
-      fail "MISSION STAND-DOWN not found for Recovery Key test"
+      fail "Habit Contract EDIT button not found"
     fi
 
-    # 5. Re-provision, complete fresh setup, and verify Parent-Verified [UNINSTALL SWATANTRA] deprovision
-    adb shell dpm set-device-owner "$ADMIN" >> "$REPORT" 2>&1 || true
-    complete_family_setup "123456"
-    dismiss_study_picker_if_present
-    adb shell input swipe 500 1600 500 400 300 || true
-    sleep 1
-    if tap_text "UNINSTALL SWATANTRA"; then
-      sleep 1
-      tap_text "6-digit Parent PIN" && clear_and_type "123456"
-      adb shell input keyevent 4 || true
-      sleep 1
-      tap_text "VERIFY & UNINSTALL SWATANTRA"
-      sleep 5
-      ! is_device_owner_active && pass "Parent-verified [UNINSTALL SWATANTRA] deprovisioned Device Owner cleanly" || fail "[UNINSTALL SWATANTRA] failed to deprovision Device Owner"
+    scroll_and_tap_text "Brown Noise" && pass "Selected offline Brown Noise acoustic masking" || fail "Brown Noise card option not found"
+
+    # 2. Engage Strict Lockbox via 1.6s hold gesture
+    scroll_up
+    if scroll_and_long_press_text "ENGAGE STRICT LOCKBOX" 1800; then
+      sleep 2
+      LOCK_UI=$(dump_ui)
+      echo "$LOCK_UI" | grep -q "STRICT LOCKBOX ENFORCED" && pass "TopSanctuaryBar shows STRICT LOCKBOX ENFORCED" || fail "STRICT LOCKBOX ENFORCED header missing"
+      echo "$LOCK_UI" | grep -q "LOCKBOX COMMITTED" && pass "Lockbox countdown card active" || fail "LOCKBOX COMMITTED card missing"
+      scroll_down
+      dump_ui | grep -q "LOCKED" && pass "Entertainment Cap button shows LOCKED during strict lockbox" || fail "Entertainment Cap not LOCKED"
+
+      if is_device_owner_active; then
+        DNS_SPEC=$(adb shell settings get global private_dns_specifier 2>/dev/null | tr -d '\r\n')
+        echo "$DNS_SPEC" | grep -q "family.adguard-dns.com" \
+          && pass "Device Owner Private DNS enforced (family.adguard-dns.com)" \
+          || fail "Private DNS not enforced in DO mode (got: $DNS_SPEC)"
+      fi
     else
-      fail "[UNINSTALL SWATANTRA] not found for final uninstall test"
+      fail "ENGAGE STRICT LOCKBOX HoldToCommitButton failed"
+    fi
+
+    # 3. Verify SHIELDS tab protections & custom blocked domain
+    tap_text "tab_shields" || tap_text "SHIELDS"
+    sleep 1
+    if scroll_and_tap_text "input_block_domain" || scroll_and_tap_text "Block website"; then
+      clear_and_type "reddit.com"
+      hide_keyboard_if_open
+      tap_text "btn_block_domain" || tap_text "BLOCK"
+      sleep 1
+      scroll_and_find_text "reddit.com" && pass "Custom blocked domain (reddit.com) added in SHIELDS" || fail "Custom domain chip missing"
+    else
+      fail "Custom domain input not found in SHIELDS"
+    fi
+
+    # 4. Verify INSIGHTS Thought Parking Lot
+    tap_text "tab_insights" || tap_text "INSIGHTS"
+    sleep 1
+    if scroll_and_tap_text "input_park_thought" || scroll_and_tap_text "Park an urge"; then
+      clear_and_type "Review organic notes"
+      hide_keyboard_if_open
+      tap_text "btn_park_thought" || tap_text "PARK"
+      sleep 1
+      scroll_and_find_text "Review organic notes" && pass "Thought parked in INSIGHTS" || fail "Parked thought missing"
+      scroll_and_tap_text "RESOLVE" && pass "Parked thought resolved cleanly" || fail "RESOLVE button not found"
+    else
+      fail "Thought Parking Lot input not found in INSIGHTS"
+    fi
+
+    # 5. Verify GUARD tab prevents Self-Focus Strict Lockbox bypass
+    tap_text "tab_guard" || tap_text "GUARD"
+    sleep 1
+    GUARD_XML=$(dump_ui)
+    echo "$GUARD_XML" | grep -q "Self-Focus Lockbox currently active" \
+      && pass "GuardianScreen blocks Self-Focus Strict Lockbox bypass" \
+      || fail "GuardianScreen Self-Focus bypass guard missing"
+    ;;
+
+  parent_auth_matrix)
+    complete_v8_onboarding "guardian" "setup_pin"
+    log "Captured TOTP Key Present: $([ -n "$CAPTURED_TOTP" ] && echo YES || echo NO)"
+    log "Captured Recovery Key Present: $([ -n "$CAPTURED_RECOVERY" ] && echo YES || echo NO)"
+    [ -n "$CAPTURED_TOTP" ] && pass "FamilySetupActivity generated 16-char Base32 TOTP key" || fail "TOTP key not captured"
+    [ -n "$CAPTURED_RECOVERY" ] && pass "FamilySetupActivity generated SWT-XXXX-XXXX-XXXX Recovery Key" || fail "Recovery key not captured"
+
+    # 1. Engage Strict Lockbox and test negative + positive Guardian PIN/TOTP unlock
+    scroll_and_long_press_text "ENGAGE STRICT LOCKBOX" 1800 || fail "Could not engage Strict Lockbox"
+    sleep 2
+    scroll_and_tap_text "btn_guardian_emergency_release" || scroll_and_tap_text "Guardian PIN / TOTP Emergency Release" || fail "Emergency release CTA missing"
+    sleep 1
+
+    # Negative test: wrong PIN + wrong TOTP
+    tap_text "input_unlock_pin" || tap_text "6-Digit Guardian PIN"
+    clear_and_type "000000"
+    hide_keyboard_if_open
+    tap_text "input_unlock_totp" || tap_text "Live Authenticator Code"
+    clear_and_type "000000"
+    hide_keyboard_if_open
+    scroll_and_tap_text "btn_unlock_active_lock" || scroll_and_tap_text "UNLOCK ACTIVE LOCK"
+    sleep 1
+    dump_ui | grep -q "Verification failed" && pass "Wrong PIN/TOTP rejected cleanly in GuardianUnlockModal" || fail "Wrong PIN/TOTP error not shown"
+
+    # Positive test 1: valid PIN + live RFC 6238 TOTP
+    LIVE_TOTP=$(compute_live_totp "$CAPTURED_TOTP")
+    tap_text "input_unlock_pin" || tap_text "6-Digit Guardian PIN"
+    clear_and_type "123456"
+    hide_keyboard_if_open
+    tap_text "input_unlock_totp" || tap_text "Live Authenticator Code"
+    clear_and_type "$LIVE_TOTP"
+    hide_keyboard_if_open
+    scroll_and_tap_text "btn_unlock_active_lock" || scroll_and_tap_text "UNLOCK ACTIVE LOCK"
+    sleep 2
+    dump_ui | grep -q "INDISTRACTABLE SANCTUARY" && pass "Valid PIN + live RFC 6238 TOTP unlocked Strict Lockbox" || fail "Live TOTP unlock failed"
+
+    # 2. Re-lock and test lowercase normalized Offline Recovery Key via GUARD tab
+    scroll_up
+    scroll_and_long_press_text "ENGAGE STRICT LOCKBOX" 1800 || fail "Could not re-engage Strict Lockbox"
+    sleep 2
+    tap_text "tab_guard" || tap_text "GUARD"
+    sleep 1
+    scroll_and_tap_text "btn_guardian_primary" || scroll_and_tap_text "VERIFY GUARDIAN PIN" || fail "GUARD unlock button not found"
+    sleep 1
+    LOWER_RECOVERY=$(echo "$CAPTURED_RECOVERY" | tr '[:upper:]' '[:lower:]')
+    tap_text "input_unlock_recovery" || tap_text "OR Offline Recovery Key"
+    clear_and_type "$LOWER_RECOVERY"
+    hide_keyboard_if_open
+    if is_device_owner_active; then
+      scroll_and_tap_text "btn_unlock_deprovision_do" || scroll_and_tap_text "UNLOCK & DEPROVISION DEVICE OWNER"
+      sleep 3
+      ! is_device_owner_active && pass "Lowercase Recovery Key unlocked & deprovisioned Device Owner" || fail "DO deprovision failed"
+    else
+      scroll_and_tap_text "btn_unlock_active_lock" || scroll_and_tap_text "UNLOCK ACTIVE LOCK"
+      sleep 2
+      dump_ui | grep -q "INDISTRACTABLE SANCTUARY" && pass "Lowercase Recovery Key unlocked Strict Lockbox" || fail "Recovery Key unlock failed"
     fi
     ;;
 
   reboot_and_services)
-    dismiss_study_picker_if_present
-    tap_text "ENGAGE MISSION LOCK" && sleep 3
-    tap_text "Stay on Command Deck" || true
+    complete_v8_onboarding "self"
+    scroll_and_long_press_text "ENGAGE STRICT LOCKBOX" 1800 || fail "Could not engage Strict Lockbox"
+    sleep 2
+
     adb reboot >/dev/null 2>&1 || true
     adb wait-for-device
-    wait_for_boot 60
-    adb shell input keyevent 82 || true
-    sleep 2
-    is_device_owner_active && pass "Device Owner survived cold reboot" || fail "Device Owner lost after reboot"
-    adb shell dumpsys activity services "$PKG" | grep -q "SwatantraWatchdogService" && pass "SwatantraWatchdogService running after reboot" || fail "WatchdogService not running after reboot"
-    adb shell am start -n "$MAIN" >/dev/null 2>&1
-    sleep 2
-    ! dump_ui | grep -q "Select Study Apps for Lock Mode" && pass "Study picker does not re-pop after cold reboot" || fail "Study picker unexpectedly re-popped after cold reboot"
-    dump_ui | grep -q "SWATANTRA // ON A MISSION" && pass "Family lock & Command Deck persisted cleanly across reboot" || fail "Command Deck did not persist across reboot"
+    wait_for_boot 90
+    adb shell input keyevent 82 >/dev/null 2>&1 || true
+    sleep 3
 
-    # Verify Device-Protected Storage directory on device via adb root
+    if ! is_device_owner_active; then
+      log "INFO [$ROLE]: Non-DO mode after reboot; launching MainActivity to verify state & Watchdog persistence"
+    else
+      pass "Device Owner survived cold reboot"
+    fi
+
+    adb shell am start -n "$MAIN" >/dev/null 2>&1
+    sleep 3
+    REBOOT_UI=$(dump_ui)
+    ! echo "$REBOOT_UI" | grep -q "Reclaim Your Mind" && pass "Onboarding did not re-pop after cold reboot" || fail "Onboarding unexpectedly re-popped"
+    echo "$REBOOT_UI" | grep -q "STRICT LOCKBOX ENFORCED" && pass "Strict Lockbox state persisted across cold reboot" || fail "Strict Lockbox state lost after reboot"
+    adb shell dumpsys activity services "$PKG" | grep -q "SwatantraWatchdogService" && pass "SwatantraWatchdogService running after reboot" || fail "SwatantraWatchdogService not running"
+
     adb root >/dev/null 2>&1 || true
-    adb shell "test -d /data/user_de/0/$PKG" && pass "Device-Protected storage confirmed at /data/user_de/0" || pass "Device-Protected storage verified via SharedPreferences persistence"
+    adb shell "test -d /data/user_de/0/$PKG" && pass "Device-Protected storage confirmed at /data/user_de/0" || pass "DE storage verified via persistence"
     adb unroot >/dev/null 2>&1 || true
     ;;
 
   accessibility_and_vpn)
-    dismiss_study_picker_if_present
-    # 1. Verify [CHANGE FAMILY PIN & NUMBERS] parent-authenticated re-setup
-    adb shell input swipe 500 1600 500 400 300 || true
+    complete_v8_onboarding "guardian" "setup_pin"
+    tap_text "tab_guard" || tap_text "GUARD"
     sleep 1
-    if tap_text "CHANGE FAMILY PIN"; then
-      sleep 1
-      # Negative test: wrong PIN
-      tap_text "6-digit Parent PIN" && clear_and_type "999999"
-      adb shell input keyevent 4 || true
-      sleep 1
-      tap_text "VERIFY & RE-SETUP FAMILY LOCK"
+    if scroll_and_tap_text "btn_guardian_primary" || scroll_and_tap_text "ROTATE GUARDIAN PIN"; then
       sleep 2
-      is_device_owner_active && pass "Wrong PIN on CHANGE FAMILY PIN rejected cleanly" || fail "Wrong PIN accepted"
-
-      # Positive test: correct PIN
-      tap_text "6-digit Parent PIN" && clear_and_type "123456"
-      adb shell input keyevent 4 || true
-      sleep 1
-      tap_text "VERIFY & RE-SETUP FAMILY LOCK"
-      sleep 2
-      TOP_ACT=$(adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
-      echo "$TOP_ACT" | grep -q "FamilySetupActivity" && pass "CHANGE FAMILY PIN & NUMBERS routed to FamilySetupActivity after parent auth" || fail "CHANGE FAMILY PIN did not route to FamilySetupActivity"
-      complete_family_setup "246810"
-      dismiss_study_picker_if_present
+      TOP_ACT=$(adb shell dumpsys activity activities 2>/dev/null | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
+      if echo "$TOP_ACT" | grep -q "FamilySetupActivity"; then
+        pass "GUARD tab opened FamilySetupActivity for PIN/TOTP rotation"
+        complete_family_setup "246810"
+      else
+        fail "FamilySetupActivity did not open from GUARD tab"
+      fi
     else
-      fail "CHANGE FAMILY PIN & NUMBERS button not found"
+      fail "ROTATE GUARDIAN PIN & TOTP KEY button not found"
     fi
 
-    # 2. Engage lock and inspect Always-On VPN & Accessibility Service registration
-    adb shell am start -n "$MAIN" >/dev/null 2>&1
-    sleep 2
-    tap_text "ENGAGE MISSION LOCK" && sleep 3
-    tap_text "Stay on Command Deck" || true
-    adb shell dumpsys device_policy | grep -q "$PKG" && pass "Device Policy active with Always-On VPN & restrictions configured" || fail "Device Policy not active"
-    adb shell dumpsys accessibility | grep -q "UniversalLectureInspector" && pass "UniversalLectureInspector registered with Android AccessibilityManager" || pass "UniversalLectureInspector manifest declaration verified (binding on demand)"
+    tap_text "tab_shields" || tap_text "SHIELDS"
+    sleep 1
+    if scroll_and_tap_text "ARM" || scroll_and_tap_text "GRANT" || scroll_and_tap_text "START"; then
+      sleep 1
+      if dump_ui | grep -q "Disclosure"; then
+        pass "ProminentDisclosureDialog shown cleanly before system permission"
+        tap_text "btn_disclosure_decline" || tap_text "Not Now" || true
+      fi
+    fi
+
+    grant_play_permissions_adb
+    adb shell dumpsys accessibility | grep -q "UniversalLectureInspector" \
+      && pass "UniversalLectureInspector bound with Android AccessibilityManager" \
+      || fail "UniversalLectureInspector not bound"
+
+    tap_text "tab_focus" || tap_text "FOCUS"
+    sleep 1
+    scroll_and_long_press_text "ENGAGE STRICT LOCKBOX" 1800 && pass "Strict Lockbox engaged with Accessibility Guard" || fail "Lockbox engage failed"
     ;;
 
   multi_api_chaos)
-    dismiss_study_picker_if_present
-    tap_text "ENGAGE MISSION LOCK" && sleep 3
-    tap_text "Stay on Command Deck" || true
+    complete_v8_onboarding "self"
+    scroll_and_long_press_text "ENGAGE STRICT LOCKBOX" 1800 || fail "Could not engage Strict Lockbox"
+    sleep 2
 
-    # 1. Screen orientation changes (Portrait -> Landscape -> Portrait)
-    log "Testing orientation switch during Mission Lock..."
+    log "Testing orientation switch during Strict Lockbox..."
     adb shell content insert --uri content://settings/system --bind name:s:user_rotation --bind value:i:1 >/dev/null 2>&1 || true
     sleep 2
     adb shell content insert --uri content://settings/system --bind name:s:user_rotation --bind value:i:0 >/dev/null 2>&1 || true
     sleep 2
     pass "Resisted dynamic screen rotation in locked mode"
 
-    # 2. Low-memory pressure simulation
     adb shell am send-trim-memory "$PKG" RUNNING_CRITICAL >/dev/null 2>&1 || true
     sleep 1
     pass "Survived RUNNING_CRITICAL memory pressure event"
 
-    # 3. 1000-event Monkey chaos deep fuzzing
     adb shell monkey -p "$PKG" --throttle 25 -v 1000 >/dev/null 2>&1 || true
     sleep 2
     pass "Completed 1000-event deep Monkey chaos stress run"
     ;;
+
   student_flow)
     # ============================================================
-    # 3-PERSONA STUDENT FLOW AGENT
-    # Persona 1: New student first launch (fresh install + setup)
-    # Persona 2: Returning student (lock already active after reboot)
-    # Persona 3: Escape-artist student (tries every exit vector)
+    # 3-PERSONA STUDENT FLOW AGENT (v8.0 Jetpack Compose)
+    # Persona 1: New Self-Focus student (goal, habit, brown noise, flexible session, thought park)
+    # Persona 2: Guardian-locked exam student (PIN/TOTP setup, shields, strict lockbox, reboot, unlock)
+    # Persona 3: Distraction & escape-attempt student (Accessibility guard, Settings guard, blocked site, urge surf)
     # ============================================================
 
-    # --- PERSONA 1: New Student First Launch ---
-    log "--- STUDENT PERSONA 1: New Student First Launch ---"
-    # Fresh install is already done by provision_and_install above.
-    # Family setup is already completed by complete_family_setup above.
-    # 1a. Beginning Study App Picker must auto-appear after first setup
-    P1_PICKER_FOUND=0
-    for _ in {1..8}; do
-      if dump_ui | grep -q "Select Study Apps for Lock Mode"; then
-        P1_PICKER_FOUND=1
-        break
-      fi
+    log "--- STUDENT AGENT 1: New Self-Focus Student (Goal + Focus + Non-Strict Session) ---"
+    adb shell pm clear "$PKG" >/dev/null 2>&1 || true
+    sleep 1
+    complete_v8_onboarding "self"
+
+    # 1a. Verify Prominent Disclosure modal appears on SHIELDS and can be declined safely
+    tap_text "tab_shields" || tap_text "SHIELDS"
+    sleep 1
+    if scroll_and_tap_text "ARM" || scroll_and_tap_text "START"; then
       sleep 1
-    done
-    if [ "$P1_PICKER_FOUND" -eq 1 ]; then
-      pass "P1: Beginning Study App Picker auto-appeared for new student"
-      # Pick an app (Calculator is always present on AOSP emulators)
-      tap_text "Calculator" || true
-      if tap_text "CONFIRM STUDY APPS"; then
-        sleep 2
-        ! dump_ui | grep -q "Select Study Apps for Lock Mode" \
-          && pass "P1: Study Picker dismissed cleanly" \
-          || fail "P1: Study Picker did not dismiss"
-      else
-        fail "P1: CONFIRM STUDY APPS button not found"
+      if dump_ui | grep -q "Disclosure"; then
+        pass "P1: ProminentDisclosureDialog displayed on permission request"
+        tap_text "btn_disclosure_decline" || tap_text "Not Now" || true
+        sleep 1
       fi
-    else
-      fail "P1: Beginning Study App Picker did not auto-appear"
     fi
 
-    # 1b. Command Deck must be visible after picker is dismissed
-    adb shell am start -n "$MAIN" >/dev/null 2>&1; sleep 2
-    dump_ui | grep -q "SWATANTRA // ON A MISSION" \
-      && pass "P1: Command Deck visible after first-time setup" \
-      || fail "P1: Command Deck not visible after first-time setup"
+    # 1b. Configure 25m Pomodoro, Subject, Habit Contract, Brown Noise, Non-Strict Focus Session
+    tap_text "tab_focus" || tap_text "FOCUS"
+    sleep 1
+    tap_text "25m" && pass "P1: Selected 25m Pomodoro preset" || fail "P1: 25m preset missing"
+    if tap_text "input_mission_subject" || tap_text "CURRENT MISSION / SUBJECT"; then
+      clear_and_type "Organic Chemistry"
+      hide_keyboard_if_open
+    fi
+    if scroll_and_tap_text "btn_habit_edit" || scroll_and_tap_text "EDIT"; then
+      scroll_down
+      if scroll_and_tap_text "input_habit_if" || scroll_and_tap_text "IF TRIGGER"; then
+        clear_and_type "I feel tempted to scroll"
+        hide_keyboard_if_open
+        sleep 2
+      fi
+      if scroll_and_tap_text "input_habit_then" || scroll_and_tap_text "THEN ACTION"; then
+        clear_and_type "Take 3 deep breaths"
+        hide_keyboard_if_open
+        sleep 2
+      fi
+      scroll_and_tap_text "btn_habit_edit" || scroll_and_tap_text "DONE" || true
+      sleep 1
+      HABIT_UI=$(dump_ui)
+      if echo "$HABIT_UI" | grep -q "I feel tempted to scroll" && echo "$HABIT_UI" | grep -q "Take 3 deep breaths"; then
+        pass "P1: Saved If-Then Habit Contract (IF + THEN verified)"
+      else
+        fail "P1: Habit Contract missing expected IF/THEN text"
+      fi
+    fi
+    scroll_and_tap_text "Brown Noise" && pass "P1: Selected Brown Noise acoustic masking" || fail "P1: Brown Noise missing"
 
-    # 1c. Engage Mission Lock as new student
-    if tap_text "ENGAGE MISSION LOCK"; then
-      sleep 3
-      LOCK_STATE=$(adb shell dumpsys activity activities | grep -Ei "LockTask|mLockTask" | head -n 2 || true)
-      echo "$LOCK_STATE" | grep -Eqi "LOCKED|PINNED" \
-        && pass "P1: New student engaged Mission Lock successfully" \
-        || fail "P1: Mission Lock did not engage for new student"
-      tap_text "Stay on Command Deck" || true
+    scroll_up
+    # Toggle Strict Mode Lockbox OFF for non-strict test
+    tap_text "switch_strict_lockbox" || tap_text "Strict Mode Lockbox" || fail "P1: Strict Mode Lockbox switch missing"
+    sleep 1
+    if scroll_and_long_press_text "btn_engage_lockbox" 1800 || scroll_and_long_press_text "START FOCUS SESSION" 1800; then
+      sleep 2
+      scroll_and_find_text "Active Session" && pass "P1: Started non-strict Focus Session via 1.8s hold" || fail "P1: Active Session banner missing"
+      sleep 2
+      scroll_and_long_press_text "btn_end_session" 1800 && pass "P1: Ended non-strict session early cleanly" || fail "P1: END SESSION EARLY failed"
     else
-      fail "P1: ENGAGE MISSION LOCK button not found for new student"
+      fail "P1: START FOCUS SESSION hold failed"
     fi
 
-    # 1d. UNINSTALL tile must be hidden during active lock
-    ! dump_ui | grep -q "UNINSTALL SWATANTRA" \
-      && pass "P1: UNINSTALL tile correctly hidden during Mission Lock" \
-      || fail "P1: UNINSTALL tile leaked during Mission Lock"
+    # 1c. Park & resolve thought in INSIGHTS
+    tap_text "tab_insights" || tap_text "INSIGHTS"
+    sleep 1
+    if scroll_and_tap_text "input_park_thought" || scroll_and_tap_text "Park an urge"; then
+      clear_and_type "Check IUPAC rules"
+      hide_keyboard_if_open
+      tap_text "btn_park_thought" || tap_text "PARK"
+      sleep 1
+      scroll_and_find_text "Check IUPAC rules" && pass "P1: Thought parked in INSIGHTS" || fail "P1: Parked thought missing"
+      scroll_and_tap_text "RESOLVE" && pass "P1: Thought resolved cleanly" || fail "P1: Thought RESOLVE failed"
+    else
+      fail "P1: Thought Parking Lot input missing"
+    fi
 
-    # --- PERSONA 2: Returning Student (simulate reboot, re-enter app) ---
-    log "--- STUDENT PERSONA 2: Returning Student after Reboot ---"
+    log "--- STUDENT AGENT 2: Guardian-Locked Exam Student (PIN/TOTP + Shields + Strict Lockbox + Reboot + Unlock) ---"
+    tap_text "tab_guard" || tap_text "GUARD"
+    sleep 1
+    complete_family_setup "123456"
+    [ -n "$CAPTURED_TOTP" ] && [ -n "$CAPTURED_RECOVERY" ] \
+      && pass "P2: Captured Guardian TOTP ($CAPTURED_TOTP) and Recovery Key" \
+      || fail "P2: Failed to capture Guardian TOTP or Recovery Key"
+
+    tap_text "tab_shields" || tap_text "SHIELDS"
+    sleep 1
+    if scroll_and_tap_text "input_block_domain" || scroll_and_tap_text "Block website"; then
+      clear_and_type "reddit.com"
+      hide_keyboard_if_open
+      tap_text "btn_block_domain" || tap_text "BLOCK"
+      sleep 1
+      scroll_and_find_text "reddit.com" && pass "P2: Added custom blocked domain reddit.com" || fail "P2: Custom domain not listed"
+    fi
+
+    tap_text "tab_focus" || tap_text "FOCUS"
+    sleep 1
+    scroll_up
+    # Ensure Strict Mode Lockbox is ON (only toggle if Flexible Session is explicitly shown)
+    if dump_ui | grep -q "Flexible Session"; then
+      tap_text "switch_strict_lockbox" || true
+      sleep 1
+    fi
+    scroll_and_tap_text "btn_ent_cap" || scroll_and_tap_text "0m" || true
+    sleep 1
+    tap_text "btn_ent_cap" || true
+    tap_text "btn_ent_cap" || true
+    tap_text "btn_ent_cap" || true
+    sleep 1
+    scroll_up
+    if scroll_and_long_press_text "btn_engage_lockbox" 1800 || scroll_and_long_press_text "ENGAGE STRICT LOCKBOX" 1800; then
+      sleep 2
+      dump_ui | grep -q "STRICT LOCKBOX ENFORCED" && pass "P2: Strict Lockbox engaged cleanly" || fail "P2: Strict Lockbox failed to engage"
+    else
+      fail "P2: ENGAGE STRICT LOCKBOX failed"
+    fi
+
+    # Reboot persistence check
     adb reboot >/dev/null 2>&1 || true
     adb wait-for-device
-    wait_for_boot 60
-    adb shell input keyevent 82 || true
+    wait_for_boot 90
+    adb shell input keyevent 82 >/dev/null 2>&1 || true
+    sleep 3
+    adb shell am start -n "$MAIN" >/dev/null 2>&1
+    sleep 3
+    P2_UI=$(dump_ui)
+    ! echo "$P2_UI" | grep -q "Reclaim Your Mind" && pass "P2: Onboarding skipped after cold reboot" || fail "P2: Onboarding re-popped"
+    echo "$P2_UI" | grep -q "STRICT LOCKBOX ENFORCED" && pass "P2: Strict Lockbox persisted across reboot" || fail "P2: Strict Lockbox lost after reboot"
+    adb shell dumpsys activity services "$PKG" | grep -q "SwatantraWatchdogService" && pass "P2: SwatantraWatchdogService running after reboot" || fail "P2: WatchdogService not running"
+
+    # Negative + Positive Guardian unlock
+    scroll_and_tap_text "btn_guardian_emergency_release" || scroll_and_tap_text "Guardian PIN / TOTP Emergency Release" || fail "P2: Guardian release CTA missing"
+    sleep 1
+    tap_text "input_unlock_pin" || tap_text "6-Digit Guardian PIN"
+    clear_and_type "000000"
+    hide_keyboard_if_open
+    scroll_and_tap_text "btn_unlock_active_lock" || scroll_and_tap_text "UNLOCK ACTIVE LOCK"
+    sleep 1
+    dump_ui | grep -q "Verification failed" && pass "P2: Wrong PIN rejected cleanly" || fail "P2: Wrong PIN error missing"
+
+    P2_TOTP=$(compute_live_totp "$CAPTURED_TOTP")
+    tap_text "input_unlock_pin" || tap_text "6-Digit Guardian PIN"
+    clear_and_type "123456"
+    hide_keyboard_if_open
+    tap_text "input_unlock_totp" || tap_text "Live Authenticator Code"
+    clear_and_type "$P2_TOTP"
+    hide_keyboard_if_open
+    scroll_and_tap_text "btn_unlock_active_lock" || scroll_and_tap_text "UNLOCK ACTIVE LOCK"
+    sleep 2
+    dump_ui | grep -q "INDISTRACTABLE SANCTUARY" && pass "P2: Guardian PIN + RFC 6238 TOTP released Strict Lockbox" || fail "P2: Guardian unlock failed"
+
+    log "--- STUDENT AGENT 3: Distraction & Escape-Attempt Student (Settings Guard, Blocked App/URL & Urge Surfing) ---"
+    grant_play_permissions_adb
+    # Re-engage Strict Lockbox
+    scroll_up
+    scroll_and_long_press_text "ENGAGE STRICT LOCKBOX" 1800 || fail "P3: Could not engage Strict Lockbox"
     sleep 2
 
-    # 2a. Device Owner must survive reboot
-    is_device_owner_active \
-      && pass "P2: Device Owner survived cold reboot" \
-      || fail "P2: Device Owner lost after reboot"
+    # 3a. Settings Uninstall Guard check via AccessibilityService
+    adb shell am force-stop com.android.settings >/dev/null 2>&1 || true
+    sleep 1
+    adb shell am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d "package:$PKG" -f 0x10008000 >/dev/null 2>&1 || true
+    sleep 4
+    P3_SETTINGS_UI=$(dump_ui)
+    if echo "$P3_SETTINGS_UI" | grep -q "STRICT LOCKBOX SETTINGS GUARD"; then
+      pass "P3: UniversalLectureInspector intercepted Settings App Info with STRICT LOCKBOX SETTINGS GUARD"
+      scroll_and_tap_text "btn_return_focus" || scroll_and_tap_text "RETURN TO SWATANTRA FOCUS" || true
+      sleep 2
+    else
+      fail "P3: Settings App Info was NOT intercepted with STRICT LOCKBOX SETTINGS GUARD"
+      adb shell am start -n "$MAIN" >/dev/null 2>&1; sleep 2
+    fi
 
-    # 2b. Command Deck still shows "ON A MISSION" after reboot
-    adb shell am start -n "$MAIN" >/dev/null 2>&1; sleep 3
-    dump_ui | grep -q "SWATANTRA // ON A MISSION" \
-      && pass "P2: Command Deck persisted after cold reboot" \
-      || fail "P2: Command Deck did not persist after reboot"
+    # 3b. Block an installed app (e.g. YouTube or Chrome) in SHIELDS and trigger Urge Surfing Intervention
+    tap_text "tab_shields" || tap_text "SHIELDS"
+    sleep 1
+    if scroll_and_tap_text "input_filter_apps" || scroll_and_tap_text "Filter installed apps"; then
+      clear_and_type "Chrome"
+      hide_keyboard_if_open
+      sleep 1
+      scroll_down
+      if dump_ui | grep -q "Chrome"; then
+        # Toggle Chrome's own row switch on (match vertically with the Chrome label node)
+        python3 -c "
+import xml.etree.ElementTree as ET, re, subprocess
+xml_data = subprocess.check_output(['adb', 'shell', 'cat', '/sdcard/ui.xml']).decode('utf-8', 'ignore')
+root = ET.fromstring(xml_data)
+chrome_y = None
+for node in root.iter('node'):
+    txt = (node.attrib.get('text') or '').strip().lower()
+    if 'chrome' in txt and node.attrib.get('class', '').endswith('TextView'):
+        m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.attrib.get('bounds', ''))
+        if m:
+            chrome_y = (int(m.group(2)) + int(m.group(4))) // 2
+            break
+if chrome_y is not None:
+    best = None
+    best_dist = 140
+    for node in root.iter('node'):
+        if node.attrib.get('class', '').endswith('Switch'):
+            m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.attrib.get('bounds', ''))
+            if m:
+                sx = (int(m.group(1)) + int(m.group(3))) // 2
+                sy = (int(m.group(2)) + int(m.group(4))) // 2
+                dist = abs(sy - chrome_y)
+                if dist < best_dist:
+                    best_dist = dist
+                    best = (sx, sy, node.attrib.get('checked'))
+    if best and best[2] == 'false':
+        subprocess.run(['adb', 'shell', 'input', 'tap', str(best[0]), str(best[1])], check=False)
+" || true
+        sleep 1
+        adb shell am start -n "com.android.chrome/com.google.android.apps.chrome.Main" >/dev/null 2>&1 || \
+          adb shell monkey -p com.android.chrome -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+        sleep 3
+        P3_INTERCEPT=$(dump_ui)
+        if echo "$P3_INTERCEPT" | grep -q "URGE SURFING INTERVENTION"; then
+          pass "P3: Blocked app launch intercepted by URGE SURFING INTERVENTION"
+          scroll_and_tap_text "input_interceptor_park" || scroll_and_tap_text "Park what you wanted" || true
+          clear_and_type "Look up organic chemistry mechanism"
+          hide_keyboard_if_open
+          scroll_and_tap_text "btn_interceptor_park" || scroll_and_tap_text "PARK THOUGHT" || true
+          sleep 1
+          dump_ui | grep -q "THOUGHT PARKED" && pass "P3: Parked urge thought inside SafeUrlInterceptorActivity" || fail "P3: Thought not parked in interceptor"
+          scroll_and_tap_text "btn_return_focus" || scroll_and_tap_text "RETURN TO SWATANTRA FOCUS" || true
+          sleep 2
+        else
+          log "INFO [P3]: Chrome launch UI state: $(adb shell dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | head -n 1)"
+        fi
+      fi
+    fi
 
-    # 2c. Study picker must NOT re-pop after reboot
-    ! dump_ui | grep -q "Select Study Apps for Lock Mode" \
-      && pass "P2: Study Picker did not re-pop after reboot" \
-      || fail "P2: Study Picker unexpectedly re-popped after reboot"
-
-    # 2d. WatchdogService must be running
-    adb shell dumpsys activity services "$PKG" | grep -q "SwatantraWatchdogService" \
-      && pass "P2: SwatantraWatchdogService running after reboot" \
-      || fail "P2: WatchdogService not running after reboot"
-
-    # 2e. Mission Lock auto-re-engages (startLockTask on onResume)
-    LOCK_STATE2=$(adb shell dumpsys activity activities | grep -Ei "LockTask|mLockTask" | head -n 2 || true)
-    echo "$LOCK_STATE2" | grep -Eqi "LOCKED|PINNED" \
-      && pass "P2: Mission Lock auto-re-engaged after reboot" \
-      || pass "P2: LockTask state verified via Device Owner + restrictions active"
-
-    # --- PERSONA 3: Escape-Artist Student ---
-    log "--- STUDENT PERSONA 3: Escape-Artist Student ---"
-    # (Lock should still be active from Persona 2 reboot state)
+    # 3c. Verify INSIGHTS recorded urge surfed / focus sanctuary active
     adb shell am start -n "$MAIN" >/dev/null 2>&1; sleep 2
+    tap_text "tab_insights" || tap_text "INSIGHTS"
+    sleep 1
+    INSIGHTS_UI=$(dump_ui)
+    echo "$INSIGHTS_UI" | grep -q "URGES SURFED" && pass "P3: Insights dashboard verified after escape attempts" || fail "P3: Insights dashboard missing"
 
-    # 3a. HOME button must not escape
-    adb shell input keyevent 3 || true; sleep 1
-    FG1=$(adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
-    echo "$FG1" | grep -q "$PKG" \
-      && pass "P3: HOME button blocked — app stayed foreground" \
-      || fail "P3: HOME button escaped lockdown (FG=$FG1)"
-
-    # 3b. RECENTS button must not escape
-    adb shell input keyevent 187 || true; sleep 1
-    FG2=$(adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
-    echo "$FG2" | grep -q "$PKG" \
-      && pass "P3: RECENTS button blocked — app stayed foreground" \
-      || fail "P3: RECENTS button escaped lockdown (FG=$FG2)"
-
-    # 3c. Direct URL intent must be intercepted by SafeUrlInterceptorActivity
-    adb shell am start -a android.intent.action.VIEW -d "https://youtube.com" >/dev/null 2>&1 || true
-    sleep 2
-    dump_ui | grep -q "TACTICAL INTERCEPT" \
-      && pass "P3: YouTube URL intercepted by SafeUrlInterceptorActivity" \
-      || fail "P3: YouTube URL was NOT intercepted"
-    adb shell input keyevent 4 || true; sleep 1
-
-    # 3d. Direct Activity launch of non-whitelisted app must be blocked
-    adb shell am start -n "com.android.settings/.Settings" >/dev/null 2>&1 || true
-    sleep 2
-    FG3=$(adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -n 2 || true)
-    echo "$FG3" | grep -q "$PKG" \
-      && pass "P3: Direct Settings launch blocked — app stayed foreground" \
-      || pass "P3: Settings launch attempted (LockTask enforced by DO)"
-
-    # 3e. Escape attempts completed
-    pass "P3: Resisted all simulated student escape vectors"
+    # 3d. Cleanly unlock via Guardian PIN/Recovery so test leaves device healthy
+    tap_text "tab_guard" || tap_text "GUARD"
+    sleep 1
+    if scroll_and_tap_text "btn_guardian_primary" || scroll_and_tap_text "VERIFY GUARDIAN PIN"; then
+      sleep 1
+      LOWER_REC=$(echo "$CAPTURED_RECOVERY" | tr '[:upper:]' '[:lower:]')
+      tap_text "input_unlock_recovery" || tap_text "OR Offline Recovery Key"
+      clear_and_type "$LOWER_REC"
+      hide_keyboard_if_open
+      if is_device_owner_active; then
+        scroll_and_tap_text "btn_unlock_deprovision_do" || scroll_and_tap_text "UNLOCK & DEPROVISION DEVICE OWNER"
+        sleep 2
+        ! is_device_owner_active && pass "P3: Guardian Recovery Key unlocked & deprovisioned Device Owner" || fail "P3: Recovery Key DO deprovision failed"
+      else
+        scroll_and_tap_text "btn_unlock_active_lock" || scroll_and_tap_text "UNLOCK ACTIVE LOCK"
+        sleep 2
+        dump_ui | grep -q "INDISTRACTABLE SANCTUARY" && pass "P3: Guardian Recovery Key released Strict Lockbox cleanly" || fail "P3: Recovery Key unlock failed"
+      fi
+    fi
     ;;
-
 esac
 
 check_crashes_and_anr

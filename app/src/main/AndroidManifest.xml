@@ -1,28 +1,37 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Network DNS upstream (AdGuard Family DNS) via protected VPN sockets -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Core foreground services for Focus Lockbox Timer, Focus Audio & Local DNS VPN -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
-    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
-    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <!-- Screen Time Insights & App Limit enforcement (with Prominent Disclosure) -->
     <uses-permission
-        android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:ignore="QueryAllPackagesPermission" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
 
+    <!-- Scoped app, browser & home launcher visibility via explicit intents -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <intent>
-            <action android:name="android.intent.action.DIAL" />
-            <data android:scheme="tel" />
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.net.VpnService" />
         </intent>
     </queries>
 
@@ -32,20 +41,20 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@drawable/ic_launcher"
-        android:usesCleartextTraffic="false"
         android:directBootAware="true"
-        android:label="Swatantra Focus OS">
+        android:usesCleartextTraffic="false"
+        android:theme="@style/Theme.Swatantra"
+        android:label="@string/app_name">
 
         <activity
             android:name=".ui.MainActivity"
             android:directBootAware="true"
             android:exported="true"
             android:launchMode="singleTask"
-            android:lockTaskMode="if_whitelisted">
+            android:lockTaskMode="if_whitelisted"
+            android:theme="@style/Theme.Swatantra">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.HOME" />
-                <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
@@ -53,33 +62,18 @@
         <activity
             android:name=".ui.SafeUrlInterceptorActivity"
             android:directBootAware="true"
-            android:exported="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-            </intent-filter>
-        </activity>
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Swatantra" />
 
         <activity
             android:name=".ui.FamilySetupActivity"
             android:directBootAware="true"
-            android:exported="false" />
+            android:exported="false"
+            android:theme="@style/Theme.Swatantra" />
 
-        <receiver
-            android:name=".classifier.PackageInstallReceiver"
-            android:directBootAware="true"
-            android:exported="true">
-            <intent-filter android:priority="999">
-                <action android:name="android.intent.action.PACKAGE_ADDED" />
-                <action android:name="android.intent.action.PACKAGE_REPLACED" />
-                <data android:scheme="package" />
-            </intent-filter>
-        </receiver>
-
+        <!-- Optional Device Admin (Zero-Harm: no wipe-data) & Boot Persistence -->
         <receiver
             android:name=".dpc.SwatantraAdminReceiver"
             android:directBootAware="true"
@@ -100,22 +94,31 @@
             android:name=".watchdog.SwatantraWatchdogService"
             android:directBootAware="true"
             android:exported="false"
-            android:foregroundServiceType="systemExempted" />
+            android:foregroundServiceType="specialUse|mediaPlayback">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs active focus session lockbox timer, daily app limit checks, and offline brown/pink focus noise" />
+        </service>
 
         <service
             android:name=".network.SafeStudyDnsVpnService"
             android:directBootAware="true"
             android:exported="true"
+            android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local on-device DNS firewall sinkholing adult/blocked domains and forwarding DNS queries through family.adguard-dns.com" />
         </service>
 
         <service
             android:name=".lecture.UniversalLectureInspector"
             android:directBootAware="true"
             android:exported="true"
+            android:label="@string/app_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -125,27 +128,5 @@
                 android:resource="@xml/lecture_inspector_config" />
         </service>
 
-        <service
-            android:name=".calls.DirectBootCallScreener"
-            android:directBootAware="true"
-            android:exported="true"
-            android:permission="android.permission.BIND_SCREENING_SERVICE">
-            <intent-filter>
-                <action android:name="android.telecom.CallScreeningService" />
-            </intent-filter>
-        </service>
-
-        <service
-            android:name=".calls.SwatantraInCallService"
-            android:directBootAware="true"
-            android:exported="true"
-            android:permission="android.permission.BIND_INCALL_SERVICE">
-            <meta-data
-                android:name="android.telecom.IN_CALL_SERVICE_UI"
-                android:value="true" />
-            <intent-filter>
-                <action android:name="android.telecom.InCallService" />
-            </intent-filter>
-        </service>
     </application>
 </manifest>

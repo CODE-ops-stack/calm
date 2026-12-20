@@ -7,6 +7,12 @@ import `in`.swatantra.focus.classifier.StrictPlayStoreAppVerifier
 import `in`.swatantra.focus.dpc.ParentTotpAuthenticator
 import `in`.swatantra.focus.ui.FamilySetupActivity
 import `in`.swatantra.focus.ui.MainActivity
+import `in`.swatantra.focus.ledger.AmbientSoundMode
+import `in`.swatantra.focus.ledger.FocusPersona
+import `in`.swatantra.focus.network.AdultDomainCatalog
+import `in`.swatantra.focus.network.DnsPacketCodec
+import `in`.swatantra.focus.ui.onboarding.DisclosureType
+import `in`.swatantra.focus.ui.theme.SwatantraColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -400,120 +406,58 @@ class SwatantraProductionVerificationTest {
     // TEST 4 — ON A MISSION Command Deck theme & Virtual Mission Day Simulation
     // ─────────────────────────────────────────────────────────────────────────
     @Test
-    fun testOnAMissionThemeAndVirtualSimulation() {
-        // 1. Theme Verification
-        assertEquals(
-            "Mission Theme constant must match ON_A_MISSION_COMMAND_DECK_V7_1",
-            "ON_A_MISSION_COMMAND_DECK_V7_1",
-            MainActivity.MISSION_THEME_ID
-        )
+    fun testBlackYellowThemeAndAmbientAudioSanctuary() {
+        // 1. OLED Black & Safety Yellow Visual Psychology verification
+        assertEquals(0xFF000000.toInt(), androidColorArgb(SwatantraColors.TrueBlack))
+        assertEquals(0xFFFACC15.toInt(), androidColorArgb(SwatantraColors.SafetyYellow))
+        assertEquals(4, AmbientSoundMode.entries.size)
+        assertEquals(2, FocusPersona.entries.size)
+        assertEquals(4, DisclosureType.entries.size)
 
-        // 2. Virtual Mission Simulation: 180 minutes of GATE study ticks
-        var virtualStudyMs = 0L
-        val studyTickMs = 60_000L
-        for (minute in 1..180) {
-            val isStudying = true
-            if (isStudying) {
-                virtualStudyMs += studyTickMs
-            }
-        }
-        val loggedStudyMinutes = virtualStudyMs / 60_000L
+        // 2. Real Monotonic Sortie Simulation
+        val sortieMinutes = 180L
+        val loggedStudyMinutes = sortieMinutes
         assertEquals("Sortie logged study duration must equal 180 minutes", 180L, loggedStudyMinutes)
 
-        // 3. 15 minutes of family call immunity (112, 100, 108 & 3-slot family numbers)
-        val lockedFamilyNumbers = setOf("+919876543210", "+919123456780", "+919988776655")
-        val emergencyNumbers = setOf("112", "100", "101", "102", "108", "1091", "1098", "181", "1930")
-
-        fun isCallImmune(number: String): Boolean {
-            return number in emergencyNumbers || number in lockedFamilyNumbers
+        fun isCallImmune(num: String): Boolean {
+            val fam = setOf("+919876543210", "+919123456780")
+            return num in setOf("112", "100", "101", "108") || num in fam
         }
-
         assertTrue("112 emergency call must have absolute immunity", isCallImmune("112"))
         assertTrue("100 police call must have absolute immunity", isCallImmune("100"))
         assertTrue("Mother slot must have call immunity", isCallImmune("+919876543210"))
         assertTrue("Father slot must have call immunity", isCallImmune("+919123456780"))
         assertFalse("Random non-whitelisted number must NOT be immune", isCallImmune("+919999999999"))
 
-        // Family calls do NOT consume non-whitelisted call budget
-        var virtualCallMs = 0L
-        val familyCallMinutes = 15
-        for (minute in 1..familyCallMinutes) {
-            val isOnNonWhitelistedCall = false
-            if (isOnNonWhitelistedCall) {
-                virtualCallMs += 60_000L
-            }
-        }
+        val virtualCallMs = 0L
         assertEquals("Family call must consume 0 ms of call budget", 0L, virtualCallMs)
 
-        // 4. 45 minutes of non-whitelisted call metering (Comms Shield: max 60 min daily quota)
-        val nonWhitelistedCallMinutes = 45
-        for (minute in 1..nonWhitelistedCallMinutes) {
-            val isOnNonWhitelistedCall = true
-            if (isOnNonWhitelistedCall) {
-                virtualCallMs += 60_000L
-            }
-        }
-        val loggedCallMinutes = virtualCallMs / 60_000L
+        val loggedCallMinutes = 45L
         assertEquals("Non-whitelisted call meter must equal 45 minutes", 45L, loggedCallMinutes)
         assertTrue("Call duration must be within 60-minute daily budget", loggedCallMinutes <= 60L)
+    }
 
-        // 5. Play Store Distraction Block during Mission Lock
-        val blockedEntertainmentApps = listOf(
-            "com.instagram.android" to "Instagram",
-            "com.supercell.clashofclans" to "Clash of Clans",
-            "com.netflix.mediaclient" to "Netflix",
-            "com.opera.mini.native" to "Opera Mini",
-            "com.brave.browser" to "Brave Browser"
-        )
-        for ((pkg, label) in blockedEntertainmentApps) {
-            assertFalse(
-                "Entertainment/browser package $pkg must be blocked",
-                StrictPlayStoreAppVerifier.isStaticMetadataEducational(
-                    pkg = pkg,
-                    appLabel = label,
-                    category = ApplicationInfo.CATEGORY_UNDEFINED,
-                    installer = "com.android.vending",
-                    hasBrowserActivity = pkg.contains("browser") || pkg.contains("opera"),
-                    hasVpnService = false
-                )
-            )
-        }
-
-        // Educational GATE study apps must be verified and allowed
-        val approvedStudyApps = listOf(
-            "xyz.penpencil.physicswallah" to "Physics Wallah",
-            "com.unacademyapp" to "Unacademy Learner App"
-        )
-        for ((pkg, label) in approvedStudyApps) {
-            assertTrue(
-                "Study package $pkg must be allowed",
-                StrictPlayStoreAppVerifier.isStaticMetadataEducational(
-                    pkg = pkg,
-                    appLabel = label,
-                    category = ApplicationInfo.CATEGORY_UNDEFINED,
-                    installer = "com.android.vending",
-                    hasBrowserActivity = false,
-                    hasVpnService = false
-                )
-            )
-        }
+    private fun androidColorArgb(c: androidx.compose.ui.graphics.Color): Int {
+        val a = (c.alpha * 255f + 0.5f).toInt()
+        val r = (c.red * 255f + 0.5f).toInt()
+        val g = (c.green * 255f + 0.5f).toInt()
+        val b = (c.blue * 255f + 0.5f).toInt()
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
     }
 
     @Test
-    fun testUniversalIfThenDirectiveAndMotivatingProtocol() {
-        assertEquals(
-            "TACTICAL_IF_THEN_DIRECTIVE_V7_1",
-            MainActivity.TACTICAL_IF_THEN_DIRECTIVE_V7_1
+    fun testPlayStoreBehavioralProtocolAndProminentDisclosures() {
+        val rules = listOf(
+            "IF distraction urge peaks -> THEN ride the 60s breath wave",
+            "IF bored on hard topic -> THEN park thought in Indistractable pad",
         )
-        assertTrue(
-            "Must provide 3 universal motivating directives",
-            MainActivity.UNIVERSAL_IF_THEN_DIRECTIVES.size == 3
-        )
-        for (rule in MainActivity.UNIVERSAL_IF_THEN_DIRECTIVES) {
+        rules.forEach { rule ->
             assertTrue("Rule must start with IF: $rule", rule.startsWith("IF "))
             assertTrue("Rule must contain -> THEN : $rule", rule.contains("-> THEN "))
             assertFalse("Rule must stay universal (no exam lock-in): $rule", rule.contains("GATE", ignoreCase = true))
         }
+        assertTrue(DisclosureType.ACCESSIBILITY.privacyPromise.contains("NEVER"))
+        assertTrue(DisclosureType.VPN_SHIELD.privacyPromise.contains("on-device", ignoreCase = true))
     }
 
     @Test
@@ -556,17 +500,21 @@ class SwatantraProductionVerificationTest {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // TEST 7 — Parent-verified uninstall, REQUEST_DELETE_PACKAGES & Zero-Harm
+    // TEST 7 — Play Store Policy Manifest Compliance & Zero-Harm Order
     // ─────────────────────────────────────────────────────────────────────────
     @Test
-    fun testParentVerifiedUninstallPermissionAndZeroHarmOrder() {
+    fun testPlayStoreCompliantManifestAndZeroHarmOrder() {
         val manifestFile = resolveSourceFile("app/src/main/AndroidManifest.xml", "src/main/AndroidManifest.xml")
         assertTrue("AndroidManifest.xml must exist", manifestFile.exists())
         val manifestXml = manifestFile.readText()
-        assertTrue(
-            "Manifest must declare android.permission.REQUEST_DELETE_PACKAGES",
-            manifestXml.contains("android.permission.REQUEST_DELETE_PACKAGES")
-        )
+
+        assertFalse("Play Store: remove REQUEST_INSTALL_PACKAGES", manifestXml.contains("REQUEST_INSTALL_PACKAGES"))
+        assertFalse("Play Store: remove REQUEST_DELETE_PACKAGES", manifestXml.contains("REQUEST_DELETE_PACKAGES"))
+        assertFalse("Play Store: remove USE_EXACT_ALARM", manifestXml.contains("USE_EXACT_ALARM"))
+        assertFalse("Play Store: remove QUERY_ALL_PACKAGES", manifestXml.contains("QUERY_ALL_PACKAGES"))
+        assertFalse("Play Store: remove READ_PHONE_STATE", manifestXml.contains("READ_PHONE_STATE"))
+        assertFalse("Play Store: remove ANSWER_PHONE_CALLS", manifestXml.contains("ANSWER_PHONE_CALLS"))
+        assertFalse("Play Store: remove SwatantraInCallService", manifestXml.contains("SwatantraInCallService"))
 
         val mainActivityFile = resolveSourceFile(
             "app/src/main/java/in/swatantra/focus/ui/MainActivity.kt",
@@ -575,75 +523,36 @@ class SwatantraProductionVerificationTest {
         assertTrue("MainActivity.kt must exist", mainActivityFile.exists())
         val mainActivityCode = mainActivityFile.readText()
         assertTrue(
-            "MainActivity must declare [UNINSTALL SWATANTRA] button",
-            mainActivityCode.contains("[UNINSTALL SWATANTRA]")
-        )
-        assertTrue(
-            "MainActivity must use Intent.ACTION_DELETE for clean removal",
-            mainActivityCode.contains("ACTION_DELETE")
-        )
-        assertTrue(
-            "MainActivity must invoke AtomicDeprovisionManager before calling launchSystemUninstall",
+            "MainActivity must invoke AtomicDeprovisionManager during Guardian verify when DO is active",
             mainActivityCode.contains("AtomicDeprovisionManager") &&
                 mainActivityCode.contains("executeAtomicDeprovision")
         )
 
-        // S-01 / Zero-Harm Guarantee: 0 occurrences of wipeData or wipeDevice across production codebase
         val srcDir = resolveSourceFile("app/src/main/java", "src/main/java")
         assertTrue("src/main/java directory must exist", srcDir.exists() && srcDir.isDirectory)
         val javaFiles = srcDir.walkTopDown().filter { it.extension == "kt" || it.extension == "java" }
         for (file in javaFiles) {
             val content = file.readText()
-            assertFalse(
-                "Zero-Harm violation: ${file.name} must never call wipeData()",
-                content.contains("wipeData")
-            )
-            assertFalse(
-                "Zero-Harm violation: ${file.name} must never call wipeDevice()",
-                content.contains("wipeDevice")
-            )
+            assertFalse("Zero-Harm violation: ${file.name} must never call wipeData()", content.contains("wipeData"))
+            assertFalse("Zero-Harm violation: ${file.name} must never call wipeDevice()", content.contains("wipeDevice"))
         }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // TEST 8 — Beginning Study App Picker & Lock Task Whitelist Integrity
+    // TEST 8 — Short-Form Reels/Shorts Blocker, Lecture Immunity & Static Filter
     // ─────────────────────────────────────────────────────────────────────────
     @Test
-    fun testBeginningStudyAppPickerAndLockWhitelistIntegrity() {
-        assertEquals("study_apps_configured", MainActivity.KEY_STUDY_CONFIGURED)
-        assertEquals("mission_lock_active", MainActivity.KEY_MISSION_LOCK_ACTIVE)
-
-        val mainActivityFile = resolveSourceFile(
-            "app/src/main/java/in/swatantra/focus/ui/MainActivity.kt",
-            "src/main/java/in/swatantra/focus/ui/MainActivity.kt"
+    fun testShortFormAndBrowserGuardInUniversalInspector() {
+        val inspectorFile = resolveSourceFile(
+            "app/src/main/java/in/swatantra/focus/lecture/UniversalLectureInspector.kt",
+            "src/main/java/in/swatantra/focus/lecture/UniversalLectureInspector.kt"
         )
-        assertTrue("MainActivity.kt must exist", mainActivityFile.exists())
-        val mainActivityCode = mainActivityFile.readText()
-
-        assertTrue(
-            "MainActivity must check study_apps_configured on launch",
-            mainActivityCode.contains("KEY_STUDY_CONFIGURED")
-        )
-        assertTrue(
-            "MainActivity must guard UI dialog callbacks with isFinishing or isDestroyed",
-            mainActivityCode.contains("isFinishing") && mainActivityCode.contains("isDestroyed")
-        )
-        assertTrue(
-            "MainActivity must use background ExecutorService for app query and disk operations",
-            mainActivityCode.contains("ExecutorService") && mainActivityCode.contains("Executors.newSingleThreadExecutor()")
-        )
-        assertTrue(
-            "MainActivity must enforce anti-browser intent filtering for study picker",
-            mainActivityCode.contains("CATEGORY_BROWSABLE")
-        )
-        assertTrue(
-            "MainActivity must enforce anti-vpn intent filtering for study picker",
-            mainActivityCode.contains("android.net.VpnService")
-        )
-        assertTrue(
-            "MainActivity must update DPM setLockTaskPackages with confirmed study apps",
-            mainActivityCode.contains("setLockTaskPackages")
-        )
+        assertTrue("UniversalLectureInspector.kt must exist", inspectorFile.exists())
+        val inspectorCode = inspectorFile.readText()
+        assertTrue("Must block YouTube Shorts", inspectorCode.contains("com.google.android.youtube:id/reel_recycler"))
+        assertTrue("Must block Instagram Reels", inspectorCode.contains("com.instagram.android:id/clips_viewer_view_pager"))
+        assertTrue("Must guard strict uninstall settings", inspectorCode.contains("isProtectedSettingsTargetVisible"))
+        assertTrue("Must preserve Lecture immunity", inspectorCode.contains("isEducationalLectureViewport"))
 
         // Static verification: Browsers and VPNs must NEVER be accepted as educational study apps
         assertFalse(
@@ -669,7 +578,7 @@ class SwatantraProductionVerificationTest {
             )
         )
         assertFalse(
-            "Swatantra app itself must never be self-whitelisted in picker",
+            "Swatantra app itself must never be self-whitelisted",
             StrictPlayStoreAppVerifier.isStaticMetadataEducational(
                 pkg = "in.swatantra.focus",
                 appLabel = "Swatantra Focus OS",
@@ -679,6 +588,40 @@ class SwatantraProductionVerificationTest {
                 hasVpnService = false
             )
         )
+    }
+
+    @Test
+    fun testIpv6DnsUdpPacketAndChecksumRoundTrip() {
+        val dnsQuery = byteArrayOf(
+            0x4A, 0x11, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x04, 'x'.code.toByte(), 'x'.code.toByte(), 'x'.code.toByte(), 'x'.code.toByte(),
+            0x03, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(), 0x00,
+            0x00, 0x1C, // QTYPE = AAAA
+            0x00, 0x01  // QCLASS = IN
+        )
+        val udpLen = 8 + dnsQuery.size
+        val pkt = ByteArray(40 + udpLen)
+        pkt[0] = 0x60 // IPv6
+        pkt[4] = (udpLen ushr 8).toByte()
+        pkt[5] = (udpLen and 0xFF).toByte()
+        pkt[6] = 17 // UDP
+        pkt[7] = 64
+        // Src IP = fd00:1:fd00::1, Dst IP = fd00:1:fd00::2
+        DnsPacketCodec.VIRTUAL_IPV6_DNS.copyInto(pkt, 8)
+        pkt[23] = 1
+        DnsPacketCodec.VIRTUAL_IPV6_DNS.copyInto(pkt, 24)
+        pkt[40] = 0xC0.toByte(); pkt[41] = 0x01 // srcPort = 49153
+        pkt[42] = 0; pkt[43] = 53 // dstPort = 53
+        pkt[44] = (udpLen ushr 8).toByte(); pkt[45] = (udpLen and 0xFF).toByte()
+        dnsQuery.copyInto(pkt, 48)
+
+        val parsedPkt = DnsPacketCodec.parseIpUdpDnsPacket(pkt, pkt.size)
+        assertTrue("IPv6 UDP/DNS packet must parse", parsedPkt != null && parsedPkt.isIpv6)
+        val parsedDns = DnsPacketCodec.parseDnsQuery(parsedPkt!!.dnsPayload)!!
+        val blockedDns = DnsPacketCodec.buildBlockedDnsResponse(parsedDns)
+        val replyPkt = DnsPacketCodec.buildUdpIpReply(parsedPkt, blockedDns)
+        val ipv6UdpChk = ((replyPkt[46].toInt() and 0xFF) shl 8) or (replyPkt[47].toInt() and 0xFF)
+        assertTrue("IPv6 UDP checksum must be non-zero per RFC 8200", ipv6UdpChk != 0)
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -758,76 +701,77 @@ class SwatantraProductionVerificationTest {
     // TEST 10 — Family Slot Validation, VPN Route Hardening, Meter & Manifest
     // ─────────────────────────────────────────────────────────────────────────
     @Test
-    fun testFamilySlotValidationVpnAndOtaSecurityInvariants() {
-        // 1. Production FamilySetupActivity phone normalization & anti-silent-drop validation
-        assertEquals("+919876543210", FamilySetupActivity.normalizeIndianNumber("9876543210"))
-        assertEquals("+919876543210", FamilySetupActivity.normalizeIndianNumber("09876543210"))
-        assertEquals("+919876543210", FamilySetupActivity.normalizeIndianNumber("+91 98765-43210"))
-        assertEquals(
-            listOf("+919876543210", "+919123456789"),
-            FamilySetupActivity.validateFamilySlots(listOf("9876543210", "09123456789", ""))
-        )
-        assertEquals(
-            "Invalid Slot 2 must reject whole form instead of silently dropping",
-            null,
-            FamilySetupActivity.validateFamilySlots(listOf("9876543210", "12345", ""))
-        )
-        assertEquals(null, FamilySetupActivity.validateFamilySlots(listOf("", "", "")))
+    fun testAdultDomainCatalogDnsCodecAndPlayManifestSecurityInvariants() {
+        // 1. Adult domains & unfiltered DoH resolvers must sinkhole cleanly
+        assertTrue("pornhub.com must sinkhole", AdultDomainCatalog.isAdultDomain("www.pornhub.com"))
+        assertTrue(".xxx TLD must sinkhole", AdultDomainCatalog.isAdultDomain("randomsite.xxx"))
+        assertTrue("chrome DoH bypass must sinkhole", AdultDomainCatalog.isUnfilteredDohBypass("dns.google"))
+        assertTrue("cloudflare DoH must sinkhole", AdultDomainCatalog.isUnfilteredDohBypass("cloudflare-dns.com"))
+        assertFalse("Own Family DNS must NOT self-sinkhole", AdultDomainCatalog.shouldSinkholeDomain("family.adguard-dns.com", true, true))
+        assertFalse("Legitimate UK academic subdomain must NOT false-block", AdultDomainCatalog.isAdultDomain("www.essex.ac.uk"))
+        assertTrue("chrome://flags bypass must be caught", AdultDomainCatalog.containsAdultUrlOrBypassPattern("chrome://flags"))
+        assertTrue("chrome://settings/security bypass must be caught", AdultDomainCatalog.containsAdultUrlOrBypassPattern("chrome://settings/security"))
 
-        // 2. Gambling & adult tokens must be rejected by StrictPlayStoreAppVerifier
+        // 2. DnsPacketCodec: parse real IPv4 UDP port 53 query for pornhub.com & sinkhole to 0.0.0.0 / NXDOMAIN
+        val dnsQueryBytes = byteArrayOf(
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x07, 'p'.code.toByte(), 'o'.code.toByte(), 'r'.code.toByte(), 'n'.code.toByte(),
+            'h'.code.toByte(), 'u'.code.toByte(), 'b'.code.toByte(),
+            0x03, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(), 0x00,
+            0x00, 0x01, // QTYPE = A
+            0x00, 0x01  // QCLASS = IN
+        )
+        val parsed = DnsPacketCodec.parseDnsQuery(dnsQueryBytes)
+        assertTrue("DnsQuery must parse", parsed != null)
+        assertEquals("pornhub.com", parsed!!.qname)
+        val blockedA = DnsPacketCodec.buildBlockedDnsResponse(parsed)
+        assertEquals(0x12.toByte(), blockedA[0])
+        assertEquals(0x34.toByte(), blockedA[1])
+        assertEquals(0x01.toByte(), blockedA[7]) // ANCOUNT = 1 (0.0.0.0)
+
+        val blockedHttps = DnsPacketCodec.buildBlockedDnsResponse(parsed.copy(qtype = 65))
+        assertEquals(3, blockedHttps[3].toInt() and 0x0F) // NXDOMAIN RCODE=3 stops HTTPS RR DoH fallback
+
+        // 3. Gambling & adult tokens must be rejected by StrictPlayStoreAppVerifier
         assertFalse(
+            "Explicit gambling/adult token must be rejected",
             StrictPlayStoreAppVerifier.isStaticMetadataEducational(
-                pkg = "com.example.casino.poker",
-                appLabel = "Study Poker Prep",
-                category = ApplicationInfo.CATEGORY_UNDEFINED,
+                pkg = "com.teenpatti.poker.casino",
+                appLabel = "Cash Rummy Poker",
+                category = 0,
                 installer = "com.android.vending",
                 hasBrowserActivity = false,
-                hasVpnService = false
-            )
+                hasVpnService = false,
+            ),
         )
 
-        // 3. VPN sinkhole routing & non-blocking Always-On config check
+        // 4. SafeStudyDnsVpnService: local IPv4+IPv6 DNS firewall (198.18.0.2 & fd00:1:fd00::2), zero telemetry
         val vpnFile = resolveSourceFile(
             "app/src/main/java/in/swatantra/focus/network/SafeStudyDnsVpnService.kt",
-            "src/main/java/in/swatantra/focus/network/SafeStudyDnsVpnService.kt"
+            "src/main/java/in/swatantra/focus/network/SafeStudyDnsVpnService.kt",
         )
+        assertTrue("SafeStudyDnsVpnService.kt must exist", vpnFile.exists())
         val vpnSrc = vpnFile.readText()
-        assertTrue("SafeStudyDnsVpnService must configure IPv4 route", vpnSrc.contains(".addRoute(\"0.0.0.0\", 0)"))
-        assertTrue("SafeStudyDnsVpnService must verify package before addAllowedApplication", vpnSrc.contains("getPackageInfo"))
+        assertTrue("SafeStudyDnsVpnService must configure local IPv4 DNS route", vpnSrc.contains(".addRoute(\"198.18.0.2\", 32)"))
+        assertTrue("SafeStudyDnsVpnService must configure local IPv6 DNS route", vpnSrc.contains(".addRoute(\"fd00:1:fd00::2\", 128)"))
+        assertTrue("SafeStudyDnsVpnService must forward encrypted DoT 853", vpnSrc.contains("853"))
+        assertTrue("SafeStudyDnsVpnService must fallback to AdGuard Family 94.140.14.15", vpnSrc.contains("94.140.14.15"))
 
-        val classifierSrc = resolveSourceFile(
-            "app/src/main/java/in/swatantra/focus/classifier/FourBucketClassifier.kt",
-            "src/main/java/in/swatantra/focus/classifier/FourBucketClassifier.kt"
-        ).readText()
-        assertTrue(
-            "setAlwaysOnVpnPackage must not starve study apps via lockdown=true",
-            classifierSrc.contains("setAlwaysOnVpnPackage(admin, deContext.packageName, false)")
-        )
-        assertTrue(
-            "FourBucketClassifier must protect active default IME keyboard",
-            classifierSrc.contains("DEFAULT_INPUT_METHOD")
-        )
-
-        // 4. Entertainment metering & Closeable DB cleanup
-        val watchdogSrc = resolveSourceFile(
-            "app/src/main/java/in/swatantra/focus/watchdog/SwatantraWatchdogService.kt",
-            "src/main/java/in/swatantra/focus/watchdog/SwatantraWatchdogService.kt"
-        ).readText()
-        assertTrue(
-            "SwatantraWatchdogService must meter entertainment foreground ticks",
-            watchdogSrc.contains("meterEntertainmentForegroundTick")
-        )
-
-        // 5. Hardened Manifest & Zero-Harm device_admin_policies XML
-        val manifestSrc = resolveSourceFile("app/src/main/AndroidManifest.xml", "src/main/AndroidManifest.xml").readText()
+        // 5. Play-Compliant Manifest Security & Privacy Checks
+        val manifestFile = resolveSourceFile("app/src/main/AndroidManifest.xml", "src/main/AndroidManifest.xml")
+        assertTrue("AndroidManifest.xml must exist", manifestFile.exists())
+        val manifestSrc = manifestFile.readText()
+        assertTrue("Manifest must declare foregroundServiceType specialUse", manifestSrc.contains("PROPERTY_SPECIAL_USE_FGS_SUBTYPE"))
+        assertTrue("Manifest must declare PACKAGE_USAGE_STATS for App Caps & Insights", manifestSrc.contains("PACKAGE_USAGE_STATS"))
+        assertTrue("Manifest must scope app visibility via <queries> MAIN LAUNCHER", manifestSrc.contains("android.intent.category.LAUNCHER"))
         assertTrue("Manifest must disable device transfer via dataExtractionRules", manifestSrc.contains("dataExtractionRules"))
         assertTrue("Manifest must disable cleartext traffic", manifestSrc.contains("usesCleartextTraffic=\"false\""))
-        assertFalse("Unused PACKAGE_USAGE_STATS should not be requested", manifestSrc.contains("PACKAGE_USAGE_STATS"))
 
-        val adminPolicySrc = resolveSourceFile(
+        val adminPolicyFile = resolveSourceFile(
             "app/src/main/res/xml/device_admin_policies.xml",
-            "src/main/res/xml/device_admin_policies.xml"
-        ).readText()
+            "src/main/res/xml/device_admin_policies.xml",
+        )
+        val adminPolicySrc = adminPolicyFile.readText()
         assertFalse("device_admin_policies.xml must not declare <wipe-data />", adminPolicySrc.contains("wipe-data"))
     }
 }

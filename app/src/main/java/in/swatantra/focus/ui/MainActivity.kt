@@ -1,920 +1,710 @@
 package `in`.swatantra.focus.ui
 
-import android.app.Activity
-import android.app.AlertDialog
+import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.net.Uri
+import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.provider.Settings
-import android.text.InputFilter
-import android.text.InputType
-import android.view.Gravity
-import android.view.View
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
-import `in`.swatantra.focus.classifier.FourBucketClassifier
-import `in`.swatantra.focus.classifier.StrictPlayStoreAppVerifier
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
 import `in`.swatantra.focus.classifier.applyMissionLockAdultAndAntiBypassShield
-import `in`.swatantra.focus.classifier.clampEntertainmentLimitMinutes
 import `in`.swatantra.focus.dpc.AtomicDeprovisionManager
-import `in`.swatantra.focus.dpc.ParentTotpAuthenticator
 import `in`.swatantra.focus.dpc.SwatantraAdminReceiver
-import `in`.swatantra.focus.ledger.MonotonicDualClockLedger
+import `in`.swatantra.focus.ledger.FocusPersona
+import `in`.swatantra.focus.ledger.FocusSanctuaryStore
+import `in`.swatantra.focus.lecture.UniversalLectureInspector
+import `in`.swatantra.focus.network.SafeStudyDnsVpnService
+import `in`.swatantra.focus.ota.FastOtaUpdater
+import `in`.swatantra.focus.stats.ManagedAppInfo
+import `in`.swatantra.focus.stats.UsageInsightsRepository
+import `in`.swatantra.focus.ui.onboarding.DisclosureType
+import `in`.swatantra.focus.ui.onboarding.OnboardingScreen
+import `in`.swatantra.focus.ui.onboarding.ProminentDisclosureDialog
+import `in`.swatantra.focus.ui.screens.CommandDeckScreen
+import `in`.swatantra.focus.ui.screens.GuardianScreen
+import `in`.swatantra.focus.ui.screens.InsightsScreen
+import `in`.swatantra.focus.ui.screens.ShieldsScreen
+import `in`.swatantra.focus.ui.theme.SwatantraColors
+import `in`.swatantra.focus.ui.theme.SwatantraTheme
 import `in`.swatantra.focus.watchdog.SwatantraWatchdogService
-import java.security.MessageDigest
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
-class MainActivity : Activity() {
+enum class SanctuaryTab(val label: String) {
+    FOCUS("FOCUS"),
+    SHIELDS("SHIELDS"),
+    INSIGHTS("INSIGHTS"),
+    GUARD("GUARD"),
+}
 
-    companion object {
-        const val MISSION_THEME_ID = "ON_A_MISSION_COMMAND_DECK_V7_1"
-        const val TACTICAL_IF_THEN_DIRECTIVE_V7_1 = "TACTICAL_IF_THEN_DIRECTIVE_V7_1"
-        const val PREFS_DIRECTIVES = "mission_directives_de"
-        const val KEY_ACTIVE_DIRECTIVE = "active_if_then_directive"
-        const val PREFS_STUDY = "dynamic_study_whitelist_de"
-        const val KEY_STUDY_PKGS = "study_pkgs"
-        const val KEY_STUDY_CONFIGURED = "study_apps_configured"
-        const val KEY_MISSION_LOCK_ACTIVE = "mission_lock_active"
-        const val KEY_ENTERTAINMENT_CAP = "entertainment_cap_minutes"
+class MainActivity : ComponentActivity() {
 
-        val UNIVERSAL_IF_THEN_DIRECTIVES = listOf(
-            "IF urge to browse hits -> THEN solve 2 practice questions now. Your big goal is waiting.",
-            "IF stuck on a problem > 5m -> THEN write 1 known formula & test a simple case. Every mark counts.",
-            "IF focus drops mid-lecture -> THEN pause & summarize the last 3 minutes on paper. Stay on mission."
-        )
+    private lateinit var store: FocusSanctuaryStore
+    private val uiRefreshBump = mutableIntStateOf(0)
+    private var hasPromptedNotifications = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        uiRefreshBump.intValue++
     }
 
-    private val bgExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private var activeDialog: AlertDialog? = null
-    private var hasAutoPromptedStudyPicker = false
+    private val vpnConsentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (VpnService.prepare(this) == null) {
+            startDnsShieldService()
+        }
+        uiRefreshBump.intValue++
+    }
 
-    private lateinit var subHeader: TextView
-    private lateinit var telemetryBanner: TextView
-    private lateinit var uninstallTile: Button
-    private lateinit var entertainmentCapTile: Button
-
-    private fun runOnBg(task: () -> Unit) {
-        if (isDestroyed || bgExecutor.isShutdown) return
-        runCatching { bgExecutor.execute(task) }
+    private val genericSettingsLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        uiRefreshBump.intValue++
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        hasAutoPromptedStudyPicker = savedInstanceState?.getBoolean("has_auto_prompted_picker", false) ?: false
-        val deContext = createDeviceProtectedStorageContext()
-        runCatching {
-            deContext.startForegroundService(Intent(deContext, SwatantraWatchdogService::class.java))
-        }
+        store = FocusSanctuaryStore(createDeviceProtectedStorageContext())
 
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0F17"))
-            isFillViewport = true
-        }
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor("#0B0F17"))
-            setPadding(48, 48, 48, 48)
-        }
-
-        val header = TextView(this).apply {
-            text = "SWATANTRA // ON A MISSION"
-            textSize = 22f
-            setTextColor(Color.parseColor("#10B981"))
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-
-        subHeader = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#94A3B8"))
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 8, 0, 20)
-        }
-        refreshStatusBanner(deContext)
-
-        telemetryBanner = TextView(this).apply {
-            text = "TELEMETRY \u2022 SORTIE LOGGED: --m | COMMS SHIELD: --m / 60m (112 IMMUNE)"
-            textSize = 13f
-            setTextColor(Color.parseColor("#F59E0B"))
-            setBackgroundColor(Color.parseColor("#161F30"))
-            setPadding(24, 22, 24, 22)
-            gravity = Gravity.CENTER_HORIZONTAL
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 20) }
-            layoutParams = lp
-        }
-
-        val directivePrefs = deContext.getSharedPreferences(PREFS_DIRECTIVES, Context.MODE_PRIVATE)
-        var activeDirective = directivePrefs.getString(KEY_ACTIVE_DIRECTIVE, UNIVERSAL_IF_THEN_DIRECTIVES[0])
-            ?: UNIVERSAL_IF_THEN_DIRECTIVES[0]
-
-        val directiveBanner = TextView(this).apply {
-            text = "ARMED IF-THEN DIRECTIVE:\n$activeDirective"
-            textSize = 12f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setBackgroundColor(Color.parseColor("#161F30"))
-            setPadding(24, 20, 24, 20)
-            gravity = Gravity.CENTER_HORIZONTAL
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 12) }
-            layoutParams = lp
-        }
-
-        val cycleDirectiveTile = Button(this).apply {
-            text = "[ARM IF-THEN DIRECTIVE] \u2022 Cycle Motivating Rule"
-            textSize = 13f
-            setBackgroundColor(Color.parseColor("#1E293B"))
-            setTextColor(Color.parseColor("#F59E0B"))
-            setPadding(24, 20, 24, 20)
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 16) }
-            layoutParams = lp
-            setOnClickListener {
-                val currentIdx = UNIVERSAL_IF_THEN_DIRECTIVES.indexOf(activeDirective)
-                val nextIdx = (currentIdx + 1) % UNIVERSAL_IF_THEN_DIRECTIVES.size
-                activeDirective = UNIVERSAL_IF_THEN_DIRECTIVES[nextIdx]
-                directivePrefs.edit().putString(KEY_ACTIVE_DIRECTIVE, activeDirective).commit()
-                directiveBanner.text = "ARMED IF-THEN DIRECTIVE:\n$activeDirective"
-                Toast.makeText(this@MainActivity, "If-Then Directive Armed", Toast.LENGTH_SHORT).show()
+        setContent {
+            SwatantraTheme {
+                SwatantraRootApp()
             }
         }
-
-        fun createTile(label: String, bgHex: String, onClick: () -> Unit): Button {
-            return Button(this).apply {
-                text = label
-                textSize = 14f
-                setBackgroundColor(Color.parseColor(bgHex))
-                setTextColor(Color.WHITE)
-                setPadding(28, 28, 28, 28)
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, 16) }
-                layoutParams = lp
-                setOnClickListener { onClick() }
-            }
-        }
-
-        val studyPrefs = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
-
-        val selectStudyAppsTile = createTile("[SELECT MY STUDY APPS] \u2022 Choose Allowed Apps", "#0F766E") {
-            showStudyAppSelector(deContext, engageLockAfterSave = false)
-        }
-
-        val studyTile = createTile("[ENGAGE MISSION LOCK] \u2022 Lock Phone & Open Study Apps", "#059669") {
-            val configured = studyPrefs.getBoolean(KEY_STUDY_CONFIGURED, false)
-            if (!configured) {
-                showStudyAppSelector(deContext, engageLockAfterSave = true)
-            } else {
-                engageMissionLockAsync(deContext)
-            }
-        }
-
-        // ── Entertainment Cap Tile (hidden during Mission Lock) ──
-        val capOptions = listOf(0, 15, 30, 45)
-        val savedCap = clampEntertainmentLimitMinutes(
-            studyPrefs.getInt(KEY_ENTERTAINMENT_CAP, 0)
-        )
-        var currentCapIdx = capOptions.indexOfFirst { it >= savedCap }.takeIf { it >= 0 } ?: 0
-        entertainmentCapTile = Button(this).apply {
-            val cap = capOptions[currentCapIdx]
-            text = if (cap == 0) "[ENTERTAINMENT CAP: 0 MIN (Fully Blocked)]"
-                   else "[ENTERTAINMENT CAP: $cap MIN / day]"
-            textSize = 14f
-            setBackgroundColor(Color.parseColor("#1E3A5F"))
-            setTextColor(Color.WHITE)
-            setPadding(28, 28, 28, 28)
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 16) }
-            layoutParams = lp
-            setOnClickListener {
-                currentCapIdx = (currentCapIdx + 1) % capOptions.size
-                val chosen = capOptions[currentCapIdx]
-                studyPrefs.edit().putInt(KEY_ENTERTAINMENT_CAP, chosen).commit()
-                text = if (chosen == 0) "[ENTERTAINMENT CAP: 0 MIN (Fully Blocked)]"
-                       else "[ENTERTAINMENT CAP: $chosen MIN / day]"
-            }
-        }
-
-        val parkingTile = createTile("[TACTICAL INTERCEPT] \u2022 Park Urge / Doubt (10-Min Rule)", "#D97706") {
-            startActivity(Intent(this, SafeUrlInterceptorActivity::class.java))
-        }
-
-        val wifiSettingsTile = createTile("[COMMS & UPLINK] \u2022 Safe Wi-Fi & Network Panel", "#1E293B") {
-            runCatching {
-                startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
-            }.onFailure {
-                runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
-            }
-        }
-
-        val emergencyDialTile = createTile("[PRIORITY CHANNEL] \u2022 Family (3-Slot) & 112 Emergency", "#0F766E") {
-            runCatching { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:"))) }
-        }
-
-        val resetFamilyTile = createTile("[CHANGE FAMILY PIN & NUMBERS] \u2022 Parent Auth", "#1E293B") {
-            showParentAuthDialog(deContext, mode = "RESET_FAMILY")
-        }
-
-        val safeDeprovisionTile = createTile("[MISSION STAND-DOWN] \u2022 Parent Dual-Key Unlock", "#334155") {
-            showParentAuthDialog(deContext, mode = "UNLOCK_AND_DEPROVISION")
-        }
-
-        uninstallTile = Button(this).apply {
-            text = "[UNINSTALL SWATANTRA]"
-            textSize = 14f
-            setBackgroundColor(Color.parseColor("#450A0A"))
-            setTextColor(Color.parseColor("#EF4444"))
-            setPadding(28, 28, 28, 28)
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 16) }
-            layoutParams = lp
-            setOnClickListener {
-                val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
-                val isDO = dpm?.isDeviceOwnerApp(packageName) == true
-                val pinConfigured = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
-                    .getString("family_pin_sha256", null) != null
-
-                if (!isDO && !pinConfigured) {
-                    launchSystemUninstall()
-                } else {
-                    showParentAuthDialog(deContext, mode = "UNINSTALL")
-                }
-            }
-        }
-
-        root.addView(header)
-        root.addView(subHeader)
-        root.addView(telemetryBanner)
-        root.addView(directiveBanner)
-        root.addView(cycleDirectiveTile)
-        root.addView(selectStudyAppsTile)
-        root.addView(entertainmentCapTile)
-        root.addView(studyTile)
-        root.addView(parkingTile)
-        root.addView(wifiSettingsTile)
-        root.addView(emergencyDialTile)
-        root.addView(resetFamilyTile)
-        root.addView(safeDeprovisionTile)
-        root.addView(uninstallTile)
-        scroll.addView(root)
-        setContentView(scroll)
-
-        refreshLockStateVisibility(deContext)
-    }
-
-    private fun refreshTelemetryBanner(deContext: Context) {
-        runOnBg {
-            val (studyMs, callMs) = runCatching {
-                MonotonicDualClockLedger(deContext).use { ledger ->
-                    ledger.recordHeartbeatTick(
-                        isStudying = false,
-                        isOnNonWhitelistedCall = false,
-                        verifiedTlsOrGnssTimeMs = null
-                    )
-                }
-            }.getOrDefault(Pair(0L, 0L))
-            val studyMins = studyMs / 60_000L
-            val callMins = callMs / 60_000L
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                telemetryBanner.text = "TELEMETRY \u2022 SORTIE LOGGED: ${studyMins}m | COMMS SHIELD: ${callMins}m / 60m (112 IMMUNE)"
-            }
-        }
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putBoolean("has_auto_prompted_picker", hasAutoPromptedStudyPicker)
     }
 
     override fun onResume() {
         super.onResume()
-        val deContext = createDeviceProtectedStorageContext()
-        refreshStatusBanner(deContext)
-        refreshLockStateVisibility(deContext)
-        refreshTelemetryBanner(deContext)
-
-        val callPrefs = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
-        val familyLocked = callPrefs.getBoolean("family_numbers_locked", false)
-        if (!familyLocked) {
-            startActivity(
-                Intent(this, FamilySetupActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-            )
-            return
-        }
-
-        val studyPrefs = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
-        val isLocked = studyPrefs.getBoolean(KEY_MISSION_LOCK_ACTIVE, false)
-        val isConfigured = studyPrefs.getBoolean(KEY_STUDY_CONFIGURED, false)
-
-        val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
-        // CRITICAL: Only call startLockTask() when Device Owner is truly active!
-        if (dpm?.isDeviceOwnerApp(deContext.packageName) == true && isLocked) {
-            runOnBg {
-                applyMissionLockAdultAndAntiBypassShield(deContext)
+        uiRefreshBump.intValue++
+        if (store.isAdultShieldEnabled() || store.isAnyLockActive()) {
+            SwatantraWatchdogService.syncNow(this)
+            if (VpnService.prepare(this) == null) {
+                startDnsShieldService()
             }
-            runCatching { startLockTask() }
-        }
-
-        // Beginning Study App Picker: Prompt automatically once right after family setup if not yet configured and not locked
-        if (!isConfigured && !isLocked && !hasAutoPromptedStudyPicker) {
-            hasAutoPromptedStudyPicker = true
-            showStudyAppSelector(deContext, engageLockAfterSave = false)
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        runCatching { activeDialog?.dismiss() }
-        activeDialog = null
-        bgExecutor.shutdown()
-    }
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Composable
+    private fun SwatantraRootApp() {
+        val refreshTick = uiRefreshBump.intValue
+        var ticker by remember { mutableIntStateOf(0) }
+        var onboardingDone by remember { mutableStateOf(store.isOnboardingDone()) }
+        var currentTab by remember { mutableStateOf(SanctuaryTab.FOCUS) }
+        var pendingDisclosure by remember { mutableStateOf<DisclosureType?>(null) }
+        var showGuardianUnlockDialog by remember { mutableStateOf(false) }
 
-    private fun showSafely(dialog: AlertDialog?) {
-        if (isFinishing || isDestroyed) return
-        runCatching { activeDialog?.dismiss() }
-        activeDialog = dialog
-        runCatching { dialog?.show() }
-    }
+        var installedApps by remember { mutableStateOf<List<ManagedAppInfo>>(emptyList()) }
 
-    private fun refreshStatusBanner(deContext: Context) {
-        val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
-        val isDeviceOwner = dpm?.isDeviceOwnerApp(deContext.packageName) == true
-        val isLocked = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
-            .getBoolean(KEY_MISSION_LOCK_ACTIVE, false)
-        subHeader.text = when {
-            isDeviceOwner && isLocked -> "MISSION LOCK ENGAGED \u2022 DISTRACTIONS SUSPENDED"
-            isDeviceOwner -> "DEVICE OWNER: ACTIVE \u2022 READY FOR MISSION"
-            else -> "DEVICE OWNER: INACTIVE \u2022 RUN ADB dpm set-device-owner"
+        LaunchedEffect(refreshTick) {
+            installedApps = withContext(Dispatchers.IO) {
+                UsageInsightsRepository.getLaunchableManagedApps(this@MainActivity)
+            }
         }
-    }
 
-    private fun refreshLockStateVisibility(deContext: Context) {
-        val studyPrefs = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
-        val isLocked = studyPrefs.getBoolean(KEY_MISSION_LOCK_ACTIVE, false)
-        // Hide tiles that must not be accessible during active Mission Lock
-        uninstallTile.visibility = if (isLocked) View.GONE else View.VISIBLE
-        entertainmentCapTile.visibility = if (isLocked) View.GONE else View.VISIBLE
-        val cap = clampEntertainmentLimitMinutes(studyPrefs.getInt(KEY_ENTERTAINMENT_CAP, 0))
-        entertainmentCapTile.text = if (cap == 0) {
-            "[ENTERTAINMENT CAP: 0 MIN (Fully Blocked)]"
-        } else {
-            "[ENTERTAINMENT CAP: $cap MIN / day]"
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(1000L)
+                ticker++
+            }
         }
-    }
 
-    private fun isEligibleStudyCandidate(pkg: String, pm: PackageManager, label: String = ""): Boolean {
-        if (pkg == packageName) return false
+        // Recompute live snapshots smoothly
+        val session = remember(ticker, refreshTick) { store.syncAndGetFocusSession() }
+        val accessibilityOn = remember(ticker, refreshTick) { isAccessibilityServiceEnabled() }
+        val usageStatsOn = remember(ticker, refreshTick) { UsageInsightsRepository.hasUsageStatsPermission(this@MainActivity) }
+        val vpnOn = remember(ticker, refreshTick) { SafeStudyDnsVpnService.isVpnActive }
+        val dpm = remember { getSystemService(DevicePolicyManager::class.java) }
+        val adminComponent = remember { ComponentName(this@MainActivity, SwatantraAdminReceiver::class.java) }
+        val deviceAdminActive = remember(refreshTick, ticker) { runCatching { dpm?.isAdminActive(adminComponent) == true }.getOrDefault(false) }
+        val deviceOwnerActive = remember(refreshTick, ticker) { runCatching { dpm?.isDeviceOwnerApp(packageName) == true }.getOrDefault(false) }
 
-        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://www.example.com")).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            `package` = pkg
+        val requestVpnFlow: () -> Unit = {
+            if (store.hasAcceptedVpnDisclosure()) {
+                launchVpnConsent()
+            } else {
+                pendingDisclosure = DisclosureType.VPN_SHIELD
+            }
         }
-        val isBrowser = runCatching { pm.queryIntentActivities(browserIntent, 0).isNotEmpty() }.getOrDefault(false)
-        if (isBrowser) return false
-
-        val vpnIntent = Intent("android.net.VpnService").apply {
-            `package` = pkg
+        val requestAccessibilityFlow: () -> Unit = {
+            if (store.hasAcceptedAccessibilityDisclosure()) {
+                genericSettingsLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } else {
+                pendingDisclosure = DisclosureType.ACCESSIBILITY
+            }
         }
-        val isVpn = runCatching { pm.queryIntentServices(vpnIntent, 0).isNotEmpty() }.getOrDefault(false)
-        if (isVpn) return false
+        val requestUsageFlow: () -> Unit = {
+            if (store.hasAcceptedUsageStatsDisclosure()) {
+                genericSettingsLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            } else {
+                pendingDisclosure = DisclosureType.USAGE_STATS
+            }
+        }
+        val requestDeviceAdminFlow: () -> Unit = {
+            if (deviceAdminActive) {
+                runCatching { dpm?.removeActiveAdmin(adminComponent) }
+                uiRefreshBump.intValue++
+            } else if (store.hasAcceptedDeviceAdminDisclosure()) {
+                launchDeviceAdminPrompt(adminComponent)
+            } else {
+                pendingDisclosure = DisclosureType.DEVICE_ADMIN
+            }
+            Unit
+        }
 
-        val pkgLower = pkg.lowercase()
-        val labelLower = label.lowercase()
-        if (pkgLower.contains("browser") || pkgLower.contains("vpn") || pkgLower.contains("proxy") ||
-            pkgLower.contains("chrome") || pkgLower.contains("firefox") || pkgLower.contains("opera") ||
-            pkgLower.contains("brave") || pkgLower.contains("ucbrowser")
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { testTagsAsResourceId = true },
         ) {
-            return false
-        }
-
-        if (pkg in StrictPlayStoreAppVerifier.curatedStudyPackages) return true
-
-        val category = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(-1)
-        if (category in StrictPlayStoreAppVerifier.blacklistedCategories) return false
-
-        if (StrictPlayStoreAppVerifier.entertainmentTokens.any { pkgLower.contains(it) || labelLower.contains(it) }) {
-            return false
-        }
-        return true
-    }
-
-    private fun showStudyAppSelector(deContext: Context, engageLockAfterSave: Boolean) {
-        Toast.makeText(this, "Scanning installed apps...", Toast.LENGTH_SHORT).show()
-        runOnBg {
-            val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-            }
-            val resolved = runCatching {
-                packageManager.queryIntentActivities(launcherIntent, 0)
-            }.getOrDefault(emptyList())
-
-            val candidates = resolved
-                .mapNotNull { info ->
-                    val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                    val label = runCatching { info.loadLabel(packageManager).toString() }.getOrDefault(pkg)
-                    if (!isEligibleStudyCandidate(pkg, packageManager, label)) return@mapNotNull null
-                    pkg to label
-                }
-                .distinctBy { it.first }
-                .sortedBy { it.second.lowercase() }
-
-            val studyPrefs = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
-            val savedSet = studyPrefs.getStringSet(KEY_STUDY_PKGS, emptySet())?.toMutableSet() ?: mutableSetOf()
-
-            val labels = candidates.map { it.second }.toTypedArray()
-            val checked = BooleanArray(candidates.size) { idx -> candidates[idx].first in savedSet }
-
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-
-                val titleView = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(64, 48, 64, 16)
-                    addView(TextView(this@MainActivity).apply {
-                        text = "Select Study Apps for Lock Mode"
-                        textSize = 18f
-                        setTextColor(Color.parseColor("#10B981"))
-                    })
-                    addView(TextView(this@MainActivity).apply {
-                        text = "Check the study apps you want to keep available during Mission Lock."
-                        textSize = 12f
-                        setTextColor(Color.parseColor("#94A3B8"))
-                        setPadding(0, 8, 0, 0)
-                    })
-                }
-
-                if (candidates.isEmpty()) {
-                    val emptyDialog = AlertDialog.Builder(this@MainActivity)
-                        .setCustomTitle(titleView)
-                        .setMessage("No additional study apps found.\nCheck the study apps you want to keep available during Mission Lock.")
-                        .setPositiveButton("CONFIRM STUDY APPS") { _, _ ->
-                            runOnBg {
-                                studyPrefs.edit()
-                                    .putStringSet(KEY_STUDY_PKGS, emptySet())
-                                    .putBoolean(KEY_STUDY_CONFIGURED, true)
-                                    .commit()
-                                if (engageLockAfterSave) {
-                                    runOnUiThread innerUi@{
-                                        if (isFinishing || isDestroyed) return@innerUi
-                                        engageMissionLockAsync(deContext)
+        if (!onboardingDone) {
+            OnboardingScreen(
+                selectedPersona = store.getPersona(),
+                vpnEnabled = vpnOn,
+                accessibilityEnabled = accessibilityOn,
+                usageStatsEnabled = usageStatsOn,
+                onSelectPersona = {
+                    store.setPersona(it)
+                    uiRefreshBump.intValue++
+                },
+                onRequestVpn = requestVpnFlow,
+                onRequestAccessibility = requestAccessibilityFlow,
+                onRequestUsageStats = requestUsageFlow,
+                onOpenGuardianSetup = {
+                    genericSettingsLauncher.launch(Intent(this@MainActivity, FamilySetupActivity::class.java))
+                },
+                onFinishOnboarding = {
+                    store.setOnboardingDone(true)
+                    onboardingDone = true
+                    requestNotificationPermissionIfNeeded()
+                    SwatantraWatchdogService.syncNow(this@MainActivity)
+                },
+            )
+        } else {
+            Scaffold(
+                containerColor = SwatantraColors.TrueBlack,
+                topBar = {
+                    TopSanctuaryBar(
+                        isStrictLock = session.strictLockbox,
+                        isAdultShield = store.isAdultShieldEnabled(),
+                    )
+                },
+                bottomBar = {
+                    BlackYellowBottomBar(
+                        currentTab = currentTab,
+                        onSelectTab = { currentTab = it },
+                    )
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(SwatantraColors.TrueBlack)
+                        .padding(innerPadding),
+                ) {
+                    when (currentTab) {
+                        SanctuaryTab.FOCUS -> {
+                            val (habitIf, habitThen) = store.getHabitContract()
+                            CommandDeckScreen(
+                                session = session,
+                                adultShieldActive = store.isAdultShieldEnabled(),
+                                entertainmentCapMinutes = store.legacyLedger.getEntertainmentLimitMinutes(),
+                                entertainmentUsedMs = store.legacyLedger.getEntertainmentUsedElapsedMs(),
+                                streakDays = store.getStreakDays(),
+                                audioMode = store.getAmbientAudioMode(),
+                                habitTrigger = habitIf,
+                                habitAction = habitThen,
+                                onStartSession = { mins, strict, label, subject, audio ->
+                                    requestNotificationPermissionIfNeeded()
+                                    store.startFocusSession(mins, strict, label, subject, audio)
+                                    if (strict) applyMissionLockAdultAndAntiBypassShield(this@MainActivity)
+                                    SwatantraWatchdogService.syncNow(this@MainActivity)
+                                    if (VpnService.prepare(this@MainActivity) == null) startDnsShieldService()
+                                    uiRefreshBump.intValue++
+                                },
+                                onStopNonStrictSession = {
+                                    store.stopNonStrictFocusSession()
+                                    SwatantraWatchdogService.syncNow(this@MainActivity)
+                                    uiRefreshBump.intValue++
+                                },
+                                onCycleEntertainmentCap = {
+                                    val cur = store.legacyLedger.getEntertainmentLimitMinutes()
+                                    val next = when (cur) {
+                                        0 -> 15
+                                        15 -> 30
+                                        30 -> 45
+                                        else -> 0
                                     }
-                                }
-                            }
+                                    store.legacyLedger.setEntertainmentDailyLimitMinutes(next)
+                                    uiRefreshBump.intValue++
+                                },
+                                onSelectAudioMode = { mode ->
+                                    store.setAmbientAudioMode(mode)
+                                    SwatantraWatchdogService.syncNow(this@MainActivity)
+                                    uiRefreshBump.intValue++
+                                },
+                                onSaveHabitContract = { ifTrig, thenAct ->
+                                    store.saveHabitContract(ifTrig, thenAct)
+                                    uiRefreshBump.intValue++
+                                },
+                                onOpenGuardianUnlock = { showGuardianUnlockDialog = true },
+                            )
                         }
-                        .setNegativeButton("Cancel", null)
-                        .create()
-                    showSafely(emptyDialog)
-                    return@runOnUiThread
+                        SanctuaryTab.SHIELDS -> {
+                            ShieldsScreen(
+                                strictLocked = session.strictLockbox,
+                                adultShieldOn = store.isAdultShieldEnabled(),
+                                vpnActive = SafeStudyDnsVpnService.isVpnActive,
+                                dnsBlocksCount = store.getDnsAdultBlocksCount(),
+                                accessibilityActive = accessibilityOn,
+                                usageStatsActive = usageStatsOn,
+                                ytShortsBlocked = store.isYouTubeShortsBlocked(),
+                                igReelsBlocked = store.isInstagramReelsBlocked(),
+                                fbReelsBlocked = store.isFacebookReelsBlocked(),
+                                snapSpotlightBlocked = store.isSnapchatSpotlightBlocked(),
+                                lectureImmunityOn = store.isLectureImmunityEnabled(),
+                                strictUninstallGuardOn = store.isStrictUninstallGuardEnabled(),
+                                customDomains = store.getCustomBlockedDomains(),
+                                apps = installedApps,
+                                blockedPackages = store.getBlockedPackages(),
+                                perAppLimits = store.getAllPerAppLimits(),
+                                onToggleAdultShield = { enabled ->
+                                    store.setAdultShieldEnabled(enabled)
+                                    if (enabled) requestVpnFlow() else startService(
+                                        Intent(this@MainActivity, SafeStudyDnsVpnService::class.java).apply {
+                                            action = SafeStudyDnsVpnService.ACTION_STOP_SHIELD
+                                        },
+                                    )
+                                    uiRefreshBump.intValue++
+                                },
+                                onRequestVpn = requestVpnFlow,
+                                onRequestAccessibility = requestAccessibilityFlow,
+                                onRequestUsageStats = requestUsageFlow,
+                                onToggleYtShorts = { store.setYouTubeShortsBlocked(it); uiRefreshBump.intValue++ },
+                                onToggleIgReels = { store.setInstagramReelsBlocked(it); uiRefreshBump.intValue++ },
+                                onToggleFbReels = { store.setFacebookReelsBlocked(it); uiRefreshBump.intValue++ },
+                                onToggleSnapSpotlight = { store.setSnapchatSpotlightBlocked(it); uiRefreshBump.intValue++ },
+                                onToggleLectureImmunity = { store.setLectureImmunityEnabled(it); uiRefreshBump.intValue++ },
+                                onToggleUninstallGuard = { store.setStrictUninstallGuardEnabled(it); uiRefreshBump.intValue++ },
+                                onAddCustomDomain = { store.addCustomBlockedDomain(it); uiRefreshBump.intValue++ },
+                                onRemoveCustomDomain = { store.removeCustomBlockedDomain(it); uiRefreshBump.intValue++ },
+                                onTogglePackageBlocked = { pkg, blk -> store.setPackageBlocked(pkg, blk); uiRefreshBump.intValue++ },
+                                onCyclePerAppLimit = { pkg, cur ->
+                                    val next = when (cur) {
+                                        0 -> 15
+                                        15 -> 30
+                                        30 -> 45
+                                        else -> 0
+                                    }
+                                    store.setPerAppLimitMinutes(pkg, next)
+                                    uiRefreshBump.intValue++
+                                },
+                            )
+                        }
+                        SanctuaryTab.INSIGHTS -> {
+                            InsightsScreen(
+                                minutesReclaimedTotal = store.getMinutesReclaimedTotal(),
+                                urgesSurfed = store.getUrgesSurfedCount(),
+                                urgesBypassed = store.getUrgesBypassedCount(),
+                                dnsAdultBlocks = store.getDnsAdultBlocksCount(),
+                                reelsIntercepted = store.getReelsBlockedCount(),
+                                sessionsCompleted = store.getSessionsCompletedCount(),
+                                weeklyFocusMinutes = store.getLast7DaysFocusMinutes(),
+                                usageStatsEnabled = usageStatsOn,
+                                topUsedAppsToday = installedApps,
+                                parkedThoughts = store.getParkedThoughts(),
+                                onRequestUsageStats = requestUsageFlow,
+                                onAddThought = { note ->
+                                    store.addParkedThought("Manual", note)
+                                    uiRefreshBump.intValue++
+                                },
+                                onResolveThought = { id ->
+                                    store.removeParkedThought(id)
+                                    uiRefreshBump.intValue++
+                                },
+                            )
+                        }
+                        SanctuaryTab.GUARD -> {
+                            GuardianScreen(
+                                persona = store.getPersona(),
+                                hasGuardianPin = store.hasGuardianPinConfigured(),
+                                isStrictLockActive = session.strictLockbox,
+                                isDeviceAdminActive = deviceAdminActive,
+                                isDeviceOwnerActive = deviceOwnerActive,
+                                onSwitchPersona = {
+                                    store.setPersona(it)
+                                    uiRefreshBump.intValue++
+                                },
+                                onOpenGuardianSetup = {
+                                    genericSettingsLauncher.launch(Intent(this@MainActivity, FamilySetupActivity::class.java))
+                                },
+                                onOpenGuardianUnlock = { showGuardianUnlockDialog = true },
+                                onToggleOptionalDeviceAdmin = requestDeviceAdminFlow,
+                                onOpenPlayStoreUpdates = { FastOtaUpdater(this@MainActivity).openPlayStoreUpdates() },
+                                onReviewOnboarding = { onboardingDone = false },
+                            )
+                        }
+                    }
                 }
+            }
+        }
 
-                val dialog = AlertDialog.Builder(this@MainActivity)
-                    .setCustomTitle(titleView)
-                    .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                        checked[which] = isChecked
-                    }
-                    .setPositiveButton("CONFIRM STUDY APPS") { _, _ ->
-                        val chosen = candidates.indices
-                            .filter { checked[it] }
-                            .map { candidates[it].first }
-                            .toSet()
-                        runOnBg {
-                            studyPrefs.edit()
-                                .putStringSet(KEY_STUDY_PKGS, chosen)
-                                .putBoolean(KEY_STUDY_CONFIGURED, true)
-                                .commit()
-
-                            val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
-                            val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
-                            if (dpm?.isDeviceOwnerApp(packageName) == true) {
-                                val classifier = FourBucketClassifier(deContext)
-                                val isLockedNow = studyPrefs.getBoolean(KEY_MISSION_LOCK_ACTIVE, false)
-                                val lockAllowed = classifier.buildLockTaskAllowlist(chosen)
-                                runCatching { dpm.setLockTaskPackages(admin, lockAllowed) }
-                                runCatching { dpm.setPackagesSuspended(admin, (chosen + packageName).toTypedArray(), false) }
-                                if (isLockedNow) {
-                                    // Re-suspend any unchecked apps and refresh entertainment package list
-                                    val updatedEnt = classifier.getEntertainmentPackagesToSuspend(chosen)
-                                    deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
-                                        .edit().putStringSet("entertainment_pkgs_to_suspend", updatedEnt.toSet()).commit()
-                                    val exhausted = MonotonicDualClockLedger(deContext).use { it.isEntertainmentExhausted() }
-                                    val allowedEnt = if (exhausted) emptySet() else updatedEnt.filterNot {
-                                        classifier.isAlwaysBlockedBrowserOrVpn(it)
-                                    }.toSet()
-                                    runCatching { classifier.enforceFocusPolicy(chosen + "com.android.vending", allowedEnt) }
-                                }
-                            }
-
-                            runOnUiThread innerUi@{
-                                if (isFinishing || isDestroyed) return@innerUi
-                                Toast.makeText(this@MainActivity, "Saved ${chosen.size} study app(s).", Toast.LENGTH_SHORT).show()
-                                if (engageLockAfterSave) {
-                                    engageMissionLockAsync(deContext)
-                                }
-                            }
+        // Play Store Prominent Disclosure Modal
+        pendingDisclosure?.let { type ->
+            ProminentDisclosureDialog(
+                type = type,
+                onDecline = { pendingDisclosure = null },
+                onAccept = {
+                    pendingDisclosure = null
+                    when (type) {
+                        DisclosureType.ACCESSIBILITY -> {
+                            store.setAcceptedAccessibilityDisclosure(true)
+                            genericSettingsLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                        DisclosureType.USAGE_STATS -> {
+                            store.setAcceptedUsageStatsDisclosure(true)
+                            genericSettingsLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                        }
+                        DisclosureType.VPN_SHIELD -> {
+                            store.setAcceptedVpnDisclosure(true)
+                            launchVpnConsent()
+                        }
+                        DisclosureType.DEVICE_ADMIN -> {
+                            store.setAcceptedDeviceAdminDisclosure(true)
+                            launchDeviceAdminPrompt(adminComponent)
                         }
                     }
-                    .setNegativeButton("Cancel", null)
-                    .create()
-                showSafely(dialog)
+                },
+            )
+        }
+
+        if (showGuardianUnlockDialog) {
+            GuardianUnlockModal(
+                store = store,
+                deviceOwnerActive = deviceOwnerActive,
+                onDismiss = { showGuardianUnlockDialog = false },
+                onVerifiedRelease = { deprovisionCompletely ->
+                    showGuardianUnlockDialog = false
+                    store.forceUnlockForGuardianVerified()
+                    if (deprovisionCompletely && deviceOwnerActive) {
+                        AtomicDeprovisionManager(this@MainActivity).executeAtomicDeprovision()
+                    } else if (deviceOwnerActive) {
+                        AtomicDeprovisionManager(this@MainActivity).emergencyLiftLockdownKeepDeviceOwner()
+                    }
+                    SwatantraWatchdogService.syncNow(this@MainActivity)
+                    Toast.makeText(this@MainActivity, "Guardian Lock Released Safely", Toast.LENGTH_SHORT).show()
+                    uiRefreshBump.intValue++
+                },
+            )
+        }
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (hasPromptedNotifications) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                hasPromptedNotifications = true
+                runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
             }
         }
     }
 
-    private fun engageMissionLockAsync(deContext: Context) {
-        val studyPrefs = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
-        val configured = studyPrefs.getBoolean(KEY_STUDY_CONFIGURED, false)
-        if (!configured) {
-            showStudyAppSelector(deContext, engageLockAfterSave = true)
-            return
+    private fun launchVpnConsent() {
+        if (!store.isAdultShieldEnabled()) {
+            store.setAdultShieldEnabled(true)
         }
-
-        val chosenStudySet = studyPrefs.getStringSet(KEY_STUDY_PKGS, emptySet()) ?: emptySet()
-        subHeader.text = "ENGAGING MISSION LOCK..."
-
-        runOnBg {
-            val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
-            val isDeviceOwner = dpm?.isDeviceOwnerApp(deContext.packageName) == true
-
-            if (isDeviceOwner) {
-                // ── Mission-Lock-only adult-content ban + anti-bypass shield (applied FIRST) ──
-                applyMissionLockAdultAndAntiBypassShield(deContext)
-
-                val classifier = FourBucketClassifier(deContext)
-                // Always persist safe suspendable entertainment packages list (strictly excluding core/WebView/IME/Dialer)
-                val entertainmentPkgs = classifier.getEntertainmentPackagesToSuspend(chosenStudySet)
-                deContext.getSharedPreferences("entertainment_prefs_de", Context.MODE_PRIVATE)
-                    .edit().putStringSet("entertainment_pkgs_to_suspend", entertainmentPkgs.toSet()).commit()
-
-                // ── Lock entertainment cap into the ledger ──
-                val capMinutes = clampEntertainmentLimitMinutes(
-                    studyPrefs.getInt(KEY_ENTERTAINMENT_CAP, 0)
-                )
-                val exhausted = MonotonicDualClockLedger(deContext).use { ledger ->
-                    ledger.setEntertainmentDailyLimitMinutes(capMinutes)
-                    ledger.isEntertainmentExhausted()
-                }
-
-                // Allow non-browser/non-VPN entertainment packages ONLY while sub-1h budget remains > 0
-                val allowedEntertainment = if (exhausted) {
-                    emptySet()
-                } else {
-                    entertainmentPkgs.filterNot { classifier.isAlwaysBlockedBrowserOrVpn(it) }.toSet()
-                }
-
-                val studySet = chosenStudySet + setOf("com.android.vending")
-                runCatching { classifier.enforceFocusPolicy(studySet, allowedEntertainment) }
-                studyPrefs.edit().putBoolean(KEY_MISSION_LOCK_ACTIVE, true).commit()
-
-                // ── Immediately suspend entertainment pkgs if budget exhausted (e.g. 0 min default) ──
-                if (exhausted && entertainmentPkgs.isNotEmpty()) {
-                    val admin = ComponentName(deContext, SwatantraAdminReceiver::class.java)
-                    runCatching {
-                        dpm?.setPackagesSuspended(admin, entertainmentPkgs.toTypedArray(), true)
-                    }
-                }
-            }
-
-            val launchable = chosenStudySet.mapNotNull { pkg ->
-                val launchIntent = packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                } ?: return@mapNotNull null
-                val label = runCatching {
-                    packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-                }.getOrDefault(pkg)
-                label to launchIntent
-            }.sortedBy { it.first.lowercase() }
-
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                refreshLockStateVisibility(deContext)
-
-                if (isDeviceOwner) {
-                    runCatching { startLockTask() }
-                    subHeader.text = "MISSION LOCK ENGAGED \u2022 DISTRACTIONS SUSPENDED"
-                } else {
-                    subHeader.text = "DEVICE OWNER INACTIVE \u2022 RUN ADB dpm set-device-owner"
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Device Owner is not active yet. Apps can still open, but full lock requires ADB provisioning.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-
-                if (launchable.isNotEmpty()) {
-                    val labels = launchable.map { it.first }.toTypedArray()
-                    val chooseDialog = AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Open Allowed Study App")
-                        .setItems(labels) { _, which ->
-                            runCatching { startActivity(launchable[which].second) }
-                                .onFailure {
-                                    Toast.makeText(this@MainActivity, "Unable to launch app.", Toast.LENGTH_SHORT).show()
-                                }
-                        }
-                        .setNegativeButton("Stay on Command Deck", null)
-                        .create()
-                    showSafely(chooseDialog)
-                } else {
-                    Toast.makeText(this@MainActivity, "Tap [SELECT MY STUDY APPS] to choose apps first.", Toast.LENGTH_LONG).show()
-                }
-            }
+        requestNotificationPermissionIfNeeded()
+        val prep = VpnService.prepare(this)
+        if (prep != null) {
+            vpnConsentLauncher.launch(prep)
+        } else {
+            startDnsShieldService()
         }
     }
 
-    private fun launchSystemUninstall() {
+    private fun startDnsShieldService() {
         runCatching {
-            val uninstallIntent = Intent(Intent.ACTION_DELETE).apply {
-                data = Uri.parse("package:$packageName")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(uninstallIntent)
-        }.onFailure {
-            Toast.makeText(
-                this,
-                "Device Owner cleared. Uninstall Swatantra from Settings > Apps.",
-                Toast.LENGTH_LONG
-            ).show()
+            startForegroundService(Intent(this, SafeStudyDnsVpnService::class.java).apply {
+                action = SafeStudyDnsVpnService.ACTION_START_SHIELD
+            })
         }
     }
 
-    private fun showParentAuthDialog(deContext: Context, mode: String) {
-        val callPrefs = deContext.getSharedPreferences("call_engine_de", Context.MODE_PRIVATE)
-        val studyPrefs = deContext.getSharedPreferences(PREFS_STUDY, Context.MODE_PRIVATE)
-        val isResetOnly = (mode == "RESET_FAMILY")
-        val isUninstall = (mode == "UNINSTALL")
-
-        val dialogLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(56, 44, 56, 32)
-            setBackgroundColor(Color.parseColor("#0B0F17"))
+    private fun launchDeviceAdminPrompt(adminComponent: ComponentName) {
+        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+            putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "Optional tamper-resistance guard while Strict Focus Lockbox is active. Never uses wipe-data privileges.",
+            )
         }
+        runCatching { genericSettingsLauncher.launch(intent) }
+    }
 
-        val guardTitle = TextView(this).apply {
-            text = when {
-                isResetOnly -> "RESET FAMILY PIN & NUMBERS"
-                isUninstall -> "UNINSTALL SWATANTRA"
-                else -> "PARENT DUAL-KEY UNLOCK"
-            }
-            textSize = 18f
-            setTextColor(Color.parseColor(if (isUninstall) "#EF4444" else "#10B981"))
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, 8)
-        }
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ).orEmpty()
+        return enabled.contains("$packageName/") || enabled.contains(UniversalLectureInspector::class.java.name)
+    }
+}
 
-        val guardSubtitle = TextView(this).apply {
-            text = when {
-                isResetOnly -> "Verify current Parent PIN, Google Authenticator Code, or Recovery Key to set new family numbers and PIN."
-                isUninstall -> "Verify Parent PIN, live 6-Digit Google Authenticator Code, or Offline Recovery Key to deprovision and uninstall Swatantra."
-                else -> "Verify Parent PIN, live 6-Digit Google Authenticator Code, or Offline Recovery Key to unlock and reset Swatantra."
-            }
-            textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, 20)
-        }
-
-        val codeInput = EditText(this).apply {
-            hint = "6-digit Parent PIN or Authenticator Code"
-            setHintTextColor(Color.parseColor("#64748B"))
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            filters = arrayOf(InputFilter.LengthFilter(6))
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setBackgroundColor(Color.parseColor("#161F30"))
-            setPadding(28, 20, 28, 20)
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 12) }
-            layoutParams = lp
-        }
-
-        val verifySixDigitButton = Button(this).apply {
-            text = when {
-                isResetOnly -> "VERIFY & RE-SETUP FAMILY LOCK"
-                isUninstall -> "VERIFY & UNINSTALL SWATANTRA"
-                else -> "VERIFY PIN / AUTHENTICATOR & UNLOCK"
-            }
-            textSize = 13f
-            setBackgroundColor(Color.parseColor(if (isUninstall) "#7F1D1D" else "#059669"))
-            setTextColor(Color.WHITE)
-            setPadding(24, 24, 24, 24)
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 20) }
-            layoutParams = lp
-        }
-
-        val recoveryLabel = TextView(this).apply {
-            text = "Lost PIN & Parent Phone? Enter Offline Recovery Key:"
-            textSize = 12f
-            setTextColor(Color.parseColor("#F59E0B"))
-            setPadding(0, 0, 0, 6)
-        }
-
-        val recoveryInput = EditText(this).apply {
-            hint = "SWT-XXXX-XXXX-XXXX"
-            setHintTextColor(Color.parseColor("#64748B"))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setBackgroundColor(Color.parseColor("#161F30"))
-            setPadding(28, 18, 28, 18)
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 12) }
-            layoutParams = lp
-        }
-
-        val verifyRecoveryButton = Button(this).apply {
-            text = when {
-                isResetOnly -> "VERIFY RECOVERY KEY & RE-SETUP"
-                isUninstall -> "VERIFY RECOVERY KEY & UNINSTALL"
-                else -> "VERIFY RECOVERY KEY & UNLOCK"
-            }
-            textSize = 13f
-            setBackgroundColor(Color.parseColor("#334155"))
-            setTextColor(Color.WHITE)
-            setPadding(24, 22, 24, 22)
-        }
-
-        dialogLayout.addView(guardTitle)
-        dialogLayout.addView(guardSubtitle)
-        dialogLayout.addView(codeInput)
-        dialogLayout.addView(verifySixDigitButton)
-        dialogLayout.addView(recoveryLabel)
-        dialogLayout.addView(recoveryInput)
-        dialogLayout.addView(verifyRecoveryButton)
-
-        val dialogScroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0F17"))
-            addView(dialogLayout)
-        }
-
-        val dialog = runCatching {
-            AlertDialog.Builder(this)
-                .setView(dialogScroll)
-                .setCancelable(true)
-                .create()
-        }.getOrNull()
-
-        fun clearFamilyCredentialsForReSetup() {
-            callPrefs.edit()
-                .remove("whitelisted_family_numbers")
-                .remove("whitelisted_e164")
-                .remove("family_pin_sha256")
-                .remove("parent_totp_secret")
-                .remove("parent_recovery_sha256")
-                .putBoolean("family_numbers_locked", false)
-                .commit()
-        }
-
-        fun onParentVerified() {
-            runCatching { activeDialog?.dismiss() }
-            activeDialog = null
-            callPrefs.edit()
-                .remove("auth_fail_count")
-                .remove("auth_lockout_until_elapsed")
-                .apply()
-
-            if (isResetOnly) {
-                // Keep existing credentials active until parent saves new values in FamilySetupActivity
-                Toast.makeText(this, "Verified. Enter your new family numbers & PIN.", Toast.LENGTH_SHORT).show()
-                startActivity(
-                    Intent(this, FamilySetupActivity::class.java).apply {
-                        putExtra(FamilySetupActivity.EXTRA_RE_SETUP, true)
-                    }
+@Composable
+private fun TopSanctuaryBar(
+    isStrictLock: Boolean,
+    isAdultShield: Boolean,
+) {
+    Surface(
+        color = SwatantraColors.CarbonSurface,
+        border = BorderStroke(1.dp, SwatantraColors.HairlineBorder),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = "SWATANTRA",
+                    color = SwatantraColors.SafetyYellow,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 1.5.sp,
                 )
-            } else {
-                runCatching { stopLockTask() }
-                runOnBg {
-                    val deprovResult = AtomicDeprovisionManager(deContext).executeAtomicDeprovision()
-                    val dpm = deContext.getSystemService(DevicePolicyManager::class.java)
-                    val stillDeviceOwner = dpm?.isDeviceOwnerApp(deContext.packageName) == true
-                    if (deprovResult.isSuccess || !stillDeviceOwner) {
-                        studyPrefs.edit()
-                            .putBoolean(KEY_MISSION_LOCK_ACTIVE, false)
-                            .putBoolean(KEY_STUDY_CONFIGURED, false)
-                            .remove(KEY_ENTERTAINMENT_CAP)
-                            .commit()
-                        clearFamilyCredentialsForReSetup()
-                    }
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        refreshStatusBanner(deContext)
-                        refreshLockStateVisibility(deContext)
-                        if (stillDeviceOwner) {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Deprovision incomplete; Device Owner still active.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        } else if (isUninstall) {
-                            launchSystemUninstall()
-                        } else {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Phone unlocked & family lock reset. Reopen Swatantra anytime to set a new PIN & numbers.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            startActivity(Intent(this@MainActivity, FamilySetupActivity::class.java))
-                        }
+                Text(
+                    text = if (isStrictLock) "STRICT LOCKBOX ENFORCED" else "INDISTRACTABLE SANCTUARY",
+                    color = SwatantraColors.AshGray,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isAdultShield) SwatantraColors.SafeMint.copy(alpha = 0.14f) else SwatantraColors.ElevatedTile,
+                border = BorderStroke(1.dp, if (isAdultShield) SwatantraColors.SafeMint else SwatantraColors.HairlineBorder),
+            ) {
+                Text(
+                    text = if (isAdultShield) "● SAFE DNS" else "DNS OFF",
+                    color = if (isAdultShield) SwatantraColors.SafeMint else SwatantraColors.AshGray,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlackYellowBottomBar(
+    currentTab: SanctuaryTab,
+    onSelectTab: (SanctuaryTab) -> Unit,
+) {
+    Surface(
+        color = SwatantraColors.CarbonSurface,
+        border = BorderStroke(1.dp, SwatantraColors.HairlineBorder),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            SanctuaryTab.entries.forEach { tab ->
+                val selected = currentTab == tab
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                        .testTag("tab_${tab.label.lowercase()}")
+                        .clickable { onSelectTab(tab) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) SwatantraColors.SafetyYellow else SwatantraColors.CarbonSurface,
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = if (selected) SwatantraColors.TrueBlack else SwatantraColors.AshGray,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                        )
                     }
                 }
             }
         }
+    }
+}
 
-        fun checkRateLimited(): Boolean {
-            val now = SystemClock.elapsedRealtime()
-            val lockUntil = callPrefs.getLong("auth_lockout_until_elapsed", 0L)
-            return lockUntil > now && (lockUntil - now) <= 15_000L
-        }
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun GuardianUnlockModal(
+    store: FocusSanctuaryStore,
+    deviceOwnerActive: Boolean,
+    onDismiss: () -> Unit,
+    onVerifiedRelease: (deprovisionCompletely: Boolean) -> Unit,
+) {
+    var pin by remember { mutableStateOf("") }
+    var totp by remember { mutableStateOf("") }
+    var recovery by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
 
-        fun recordAuthFailure() {
-            val fails = callPrefs.getInt("auth_fail_count", 0) + 1
-            val editor = callPrefs.edit()
-            if (fails >= 5) {
-                editor.putInt("auth_fail_count", 0)
-                editor.putLong("auth_lockout_until_elapsed", SystemClock.elapsedRealtime() + 15_000L)
-            } else {
-                editor.putInt("auth_fail_count", fails)
-            }
-            editor.apply()
-        }
-
-        fun constantTimeEqualsHex(a: String, b: String?): Boolean {
-            if (b == null) return false
-            return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
-        }
-
-        verifySixDigitButton.setOnClickListener {
-            if (checkRateLimited()) {
-                Toast.makeText(this, "Too many wrong attempts. Wait 15 seconds.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val entered = codeInput.text?.toString()?.trim().orEmpty()
-            if (entered.length != 6 || !entered.all { it.isDigit() }) {
-                Toast.makeText(this, "Enter a valid 6-digit PIN or Authenticator code.", Toast.LENGTH_SHORT).show()
-                codeInput.text?.clear()
-                return@setOnClickListener
-            }
-            val storedPinHash = callPrefs.getString("family_pin_sha256", null)
-            val pinMatches = constantTimeEqualsHex(ParentTotpAuthenticator.sha256Hex(entered), storedPinHash)
-            val storedTotpSecret = callPrefs.getString("parent_totp_secret", "").orEmpty()
-            val totpMatches = ParentTotpAuthenticator.verifyTotpCode(storedTotpSecret, entered)
-
-            if (pinMatches || totpMatches) {
-                onParentVerified()
-            } else {
-                recordAuthFailure()
-                Toast.makeText(this, "Invalid Parent PIN or Authenticator code. Access denied.", Toast.LENGTH_SHORT).show()
-                codeInput.text?.clear()
-            }
-        }
-
-        verifyRecoveryButton.setOnClickListener {
-            if (checkRateLimited()) {
-                Toast.makeText(this, "Too many wrong attempts. Wait 15 seconds.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val enteredRecovery = ParentTotpAuthenticator.normalizeRecoveryKey(recoveryInput.text?.toString().orEmpty())
-            val storedRecoveryHash = callPrefs.getString("parent_recovery_sha256", null)
-            if (enteredRecovery.isNotEmpty() &&
-                constantTimeEqualsHex(ParentTotpAuthenticator.sha256Hex(enteredRecovery), storedRecoveryHash)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.semantics { testTagsAsResourceId = true },
+            shape = RoundedCornerShape(18.dp),
+            color = SwatantraColors.GraphiteCard,
+            border = BorderStroke(1.5.dp, SwatantraColors.SafetyYellow),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                onParentVerified()
-            } else {
-                recordAuthFailure()
-                Toast.makeText(this, "Invalid Recovery Key. Access denied.", Toast.LENGTH_SHORT).show()
-                recoveryInput.text?.clear()
+                Text("GUARDIAN EMERGENCY VERIFICATION", color = SwatantraColors.SafetyYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                if (!store.hasGuardianPinConfigured()) {
+                    Text(
+                        text = "No Guardian PIN has been configured. Strict Self-Focus Lockboxes finish automatically when their countdown expires.",
+                        color = SwatantraColors.AshGray,
+                        fontSize = 13.sp,
+                    )
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                        Text("Close", color = SwatantraColors.CrispWhite)
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { pin = it },
+                        label = { Text("6-Digit Guardian PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_unlock_pin"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SwatantraColors.SafetyYellow,
+                            unfocusedBorderColor = SwatantraColors.HairlineBorder,
+                            focusedTextColor = SwatantraColors.CrispWhite,
+                            unfocusedTextColor = SwatantraColors.CrispWhite,
+                        ),
+                    )
+                    OutlinedTextField(
+                        value = totp,
+                        onValueChange = { totp = it },
+                        label = { Text("Live Authenticator Code (6 digits)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_unlock_totp"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SwatantraColors.SafetyYellow,
+                            unfocusedBorderColor = SwatantraColors.HairlineBorder,
+                            focusedTextColor = SwatantraColors.CrispWhite,
+                            unfocusedTextColor = SwatantraColors.CrispWhite,
+                        ),
+                    )
+                    OutlinedTextField(
+                        value = recovery,
+                        onValueChange = { recovery = it },
+                        label = { Text("OR Offline Recovery Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_unlock_recovery"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SwatantraColors.SafetyYellow,
+                            unfocusedBorderColor = SwatantraColors.HairlineBorder,
+                            focusedTextColor = SwatantraColors.CrispWhite,
+                            unfocusedTextColor = SwatantraColors.CrispWhite,
+                        ),
+                    )
+                    if (error.isNotEmpty()) {
+                        Text(error, color = SwatantraColors.AlertRed, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            if (store.verifyGuardianPinAndTotp(pin, totp) || store.verifyRecoveryKey(recovery)) {
+                                onVerifiedRelease(false)
+                            } else {
+                                error = "Verification failed. Check PIN/TOTP or Recovery Key."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("btn_unlock_active_lock"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SwatantraColors.SafetyYellow,
+                            contentColor = SwatantraColors.TrueBlack,
+                        ),
+                    ) {
+                        Text("UNLOCK ACTIVE LOCK", fontWeight = FontWeight.Black)
+                    }
+                    if (deviceOwnerActive) {
+                        OutlinedButton(
+                            onClick = {
+                                if (store.verifyGuardianPinAndTotp(pin, totp) || store.verifyRecoveryKey(recovery)) {
+                                    onVerifiedRelease(true)
+                                } else {
+                                    error = "Verification failed. Check PIN/TOTP or Recovery Key."
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("btn_unlock_deprovision_do"),
+                            border = BorderStroke(1.dp, SwatantraColors.AlertRed.copy(alpha = 0.7f)),
+                        ) {
+                            Text("UNLOCK & DEPROVISION DEVICE OWNER", color = SwatantraColors.AlertRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                        Text("Cancel", color = SwatantraColors.AshGray)
+                    }
+                }
             }
         }
-
-        showSafely(dialog)
     }
 }

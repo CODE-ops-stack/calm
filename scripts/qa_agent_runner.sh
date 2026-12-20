@@ -152,14 +152,10 @@ scroll_and_long_press_text() {
 }
 
 hide_keyboard_if_open() {
-  for _ in 1 2; do
-    if adb shell dumpsys input_method 2>/dev/null | grep -q "mInputShown=true"; then
-      adb shell input keyevent 4 >/dev/null 2>&1 || true
-      sleep 1
-    else
-      break
-    fi
-  done
+  if adb shell dumpsys input_method 2>/dev/null | grep -q "mInputShown=true"; then
+    adb shell input keyevent 4 >/dev/null 2>&1 || true
+    sleep 2
+  fi
 }
 
 clear_and_type() {

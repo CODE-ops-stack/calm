@@ -193,6 +193,31 @@ class UniversalLectureInspector : AccessibilityService() {
                     reason = "Short-form dopamine feed intercepted — stay focused on your lecture",
                     skipCooldown = true,
                 )
+                return
+            }
+
+            // 5. YouTube Study Mode: allow whitelisted study channels/lectures, block distracting feed
+            if (pkg == "com.google.android.youtube" && store.isYouTubeStudyModeEnabled()) {
+                val studyText = collectShallowText(root, maxNodes = 60)
+                val allowedByChannel = FocusSanctuaryStore.matchesYouTubeStudyAllowlist(
+                    studyText,
+                    store.getYouTubeAllowedChannels(),
+                )
+                val isSearchOrLecture = allowedByChannel || isEducationalLectureViewport(root) ||
+                    hasVisibleText(root, "Search YouTube") && !hasVisibleText(root, "Home")
+                if (!isSearchOrLecture && hasVisibleText(root, "Subscriptions").not() &&
+                    (hasVisibleText(root, "Home") || hasVisibleText(root, "For you") || hasVisibleText(root, "Trending"))
+                ) {
+                    if (!tryConsumeInterceptCooldown(1_500L)) return
+                    store.recordShortFormIntercepted()
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    launchIntervention(
+                        mode = SafeUrlInterceptorActivity.MODE_REELS_BLOCK,
+                        targetPkg = pkg,
+                        reason = "YouTube Study Mode active — open a whitelisted study channel or lecture",
+                        skipCooldown = true,
+                    )
+                }
             }
         }
     }

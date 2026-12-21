@@ -147,18 +147,20 @@ object FocusBucketClassifier {
         todayUsageMs: Long,
     ): Pair<Boolean, String> {
         val session = store.syncAndGetFocusSession()
+        val activeSchedule = store.getActiveScheduleNow()
         return evaluateBlockDecision(
             pkg = pkg,
             todayUsageMs = todayUsageMs,
             perAppLimitMins = store.getPerAppLimitMinutes(pkg),
             blockedPackages = store.getBlockedPackages(),
-            sessionActive = session.active,
+            sessionActive = session.active && !session.isBreakPhase,
             strictLockActive = session.strictLockbox || store.isMissionLockActive(),
             modeLabel = session.modeLabel,
             subject = session.subject,
             entLimitMins = store.legacyLedger.getEntertainmentLimitMinutes(),
             entExhausted = store.legacyLedger.isEntertainmentExhausted(),
             lectureImmunityEnabled = store.isLectureImmunityEnabled(),
+            activeScheduleLabel = activeSchedule?.label,
         )
     }
 
@@ -174,6 +176,7 @@ object FocusBucketClassifier {
         entLimitMins: Int,
         entExhausted: Boolean,
         lectureImmunityEnabled: Boolean,
+        activeScheduleLabel: String? = null,
     ): Pair<Boolean, String> {
         if (pkg in coreUtilityPackages) return false to ""
 
@@ -181,8 +184,19 @@ object FocusBucketClassifier {
             return true to "Daily limit ($perAppLimitMins min) reached"
         }
 
-        if (pkg in blockedPackages && (sessionActive || strictLockActive)) {
-            return true to "Locked during $modeLabel ($subject)"
+        if (pkg in blockedPackages && (sessionActive || strictLockActive || activeScheduleLabel != null)) {
+            val reason = if (activeScheduleLabel != null && !sessionActive && !strictLockActive) {
+                "Scheduled focus: $activeScheduleLabel"
+            } else {
+                "Locked during $modeLabel ($subject)"
+            }
+            return true to reason
+        }
+
+        if (activeScheduleLabel != null && pkg in shortFormAndSocialPackages &&
+            !(pkg == "com.google.android.youtube" && lectureImmunityEnabled)
+        ) {
+            return true to "Scheduled focus: $activeScheduleLabel"
         }
 
         val entCapEnforced = (entLimitMins > 0 && entExhausted) ||

@@ -34,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import `in`.swatantra.focus.classifier.AppBucket
+import `in`.swatantra.focus.ledger.FocusSchedule
+import `in`.swatantra.focus.ledger.FocusSanctuaryStore
 import `in`.swatantra.focus.stats.ManagedAppInfo
 import `in`.swatantra.focus.ui.components.SanctuaryCard
 import `in`.swatantra.focus.ui.components.StatusBadgePill
@@ -57,6 +59,9 @@ fun ShieldsScreen(
     apps: List<ManagedAppInfo>,
     blockedPackages: Set<String>,
     perAppLimits: Map<String, Int>,
+    focusSchedules: List<FocusSchedule> = emptyList(),
+    ytStudyModeOn: Boolean = false,
+    ytAllowedChannels: Set<String> = emptySet(),
     onToggleAdultShield: (Boolean) -> Unit,
     onRequestVpn: () -> Unit,
     onRequestAccessibility: () -> Unit,
@@ -71,8 +76,18 @@ fun ShieldsScreen(
     onRemoveCustomDomain: (String) -> Unit,
     onTogglePackageBlocked: (String, Boolean) -> Unit,
     onCyclePerAppLimit: (String, Int) -> Unit,
+    onToggleFocusSchedule: (Long, Boolean) -> Unit = { _, _ -> },
+    onAddFocusSchedule: (String, Int, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
+    onRemoveFocusSchedule: (Long) -> Unit = {},
+    onToggleYtStudyMode: (Boolean) -> Unit = {},
+    onAddYtChannel: (String) -> Unit = {},
+    onRemoveYtChannel: (String) -> Unit = {},
 ) {
     var domainInput by remember { mutableStateOf("") }
+    var channelInput by remember { mutableStateOf("") }
+    var schedLabel by remember { mutableStateOf("") }
+    var schedStartHour by remember { mutableStateOf("20") }
+    var schedEndHour by remember { mutableStateOf("22") }
     var searchApp by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf<AppBucket?>(null) }
 
@@ -199,6 +214,171 @@ fun ShieldsScreen(
             ToggleRow("Block Snapchat Spotlight", "Blocks Spotlight feed loop", snapSpotlightBlocked, !strictLocked, onToggleSnapSpotlight)
             ToggleRow("Lecture-Mode Immunity", "Auto-detects >=35% player or study keywords", lectureImmunityOn, true, onToggleLectureImmunity)
             ToggleRow("Strict Uninstall & Settings Guard", "Protects active Lockboxes in Android Settings", strictUninstallGuardOn, !strictLocked, onToggleUninstallGuard)
+        }
+
+        // 3b. YouTube Study Mode (Regain-Parity Channel Whitelist)
+        SanctuaryCard(highlighted = ytStudyModeOn) {
+            Text("YOUTUBE STUDY MODE (CHANNEL WHITELIST)", color = SwatantraColors.SafetyYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Spacer(modifier = Modifier.height(4.dp))
+            ToggleRow(
+                "Focus-Only YouTube Feed",
+                "Allows whitelisted study channels & lectures; blocks distracting home/trending feed",
+                ytStudyModeOn,
+                !strictLocked,
+                onToggleYtStudyMode,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = channelInput,
+                    onValueChange = { channelInput = it },
+                    placeholder = { Text("Allow channel (e.g. Physics Wallah)", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("input_yt_channel"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SwatantraColors.SafetyYellow,
+                        unfocusedBorderColor = SwatantraColors.HairlineBorder,
+                        focusedTextColor = SwatantraColors.CrispWhite,
+                        unfocusedTextColor = SwatantraColors.CrispWhite,
+                    ),
+                )
+                Button(
+                    onClick = {
+                        onAddYtChannel(channelInput)
+                        channelInput = ""
+                    },
+                    modifier = Modifier.testTag("btn_add_yt_channel"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SwatantraColors.SafetyYellow,
+                        contentColor = SwatantraColors.TrueBlack,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("ALLOW", fontWeight = FontWeight.Black, fontSize = 12.sp)
+                }
+            }
+            if (ytAllowedChannels.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ytAllowedChannels.sorted().forEach { ch ->
+                        Surface(
+                            modifier = Modifier.clickable(enabled = !strictLocked) { onRemoveYtChannel(ch) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = SwatantraColors.ElevatedTile,
+                            border = BorderStroke(1.dp, SwatantraColors.SafetyYellow.copy(alpha = 0.45f)),
+                        ) {
+                            Text(
+                                text = if (strictLocked) ch else "$ch  ✕",
+                                color = SwatantraColors.CrispWhite,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3c. Automated Focus Schedules (Morning / Evening / Bedtime)
+        SanctuaryCard {
+            Text("SMART FOCUS SCHEDULES (DAILY)", color = SwatantraColors.SafetyYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("Automatically locks distracting apps during your chosen daily routines (supports overnight bedtime blocks).", color = SwatantraColors.AshGray, fontSize = 11.sp)
+            Spacer(modifier = Modifier.height(8.dp))
+            focusSchedules.forEach { sched ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(sched.label, color = SwatantraColors.CrispWhite, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(
+                            "${FocusSanctuaryStore.formatScheduleTime(sched.startHour, sched.startMinute)} – ${FocusSanctuaryStore.formatScheduleTime(sched.endHour, sched.endMinute)} • Every day",
+                            color = SwatantraColors.SafetyYellow,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (!strictLocked && sched.id > 3L) {
+                            Text(
+                                "✕",
+                                color = SwatantraColors.AshGray,
+                                fontSize = 14.sp,
+                                modifier = Modifier.clickable { onRemoveFocusSchedule(sched.id) }.padding(horizontal = 4.dp),
+                            )
+                        }
+                        Switch(
+                            checked = sched.enabled,
+                            enabled = !strictLocked || !sched.enabled,
+                            onCheckedChange = { onToggleFocusSchedule(sched.id, it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = SwatantraColors.TrueBlack,
+                                checkedTrackColor = SwatantraColors.SafetyYellow,
+                            ),
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = schedLabel,
+                    onValueChange = { if (it.length <= 24) schedLabel = it },
+                    placeholder = { Text("Label", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.4f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SwatantraColors.SafetyYellow,
+                        unfocusedBorderColor = SwatantraColors.HairlineBorder,
+                        focusedTextColor = SwatantraColors.CrispWhite,
+                        unfocusedTextColor = SwatantraColors.CrispWhite,
+                    ),
+                )
+                OutlinedTextField(
+                    value = schedStartHour,
+                    onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) schedStartHour = it },
+                    placeholder = { Text("HH", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.65f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SwatantraColors.SafetyYellow,
+                        unfocusedBorderColor = SwatantraColors.HairlineBorder,
+                        focusedTextColor = SwatantraColors.CrispWhite,
+                        unfocusedTextColor = SwatantraColors.CrispWhite,
+                    ),
+                )
+                OutlinedTextField(
+                    value = schedEndHour,
+                    onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) schedEndHour = it },
+                    placeholder = { Text("HH", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.65f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SwatantraColors.SafetyYellow,
+                        unfocusedBorderColor = SwatantraColors.HairlineBorder,
+                        focusedTextColor = SwatantraColors.CrispWhite,
+                        unfocusedTextColor = SwatantraColors.CrispWhite,
+                    ),
+                )
+                Button(
+                    onClick = {
+                        val sH = schedStartHour.toIntOrNull()?.coerceIn(0, 23) ?: 20
+                        val eH = schedEndHour.toIntOrNull()?.coerceIn(0, 23) ?: 22
+                        onAddFocusSchedule(schedLabel.ifBlank { "Study Block" }, sH, 0, eH, 0)
+                        schedLabel = ""
+                    },
+                    modifier = Modifier.testTag("btn_add_schedule"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SwatantraColors.SafetyYellow,
+                        contentColor = SwatantraColors.TrueBlack,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("ADD", fontWeight = FontWeight.Black, fontSize = 11.sp)
+                }
+            }
         }
 
         // 4. App Blocker & Daily Per-App Caps

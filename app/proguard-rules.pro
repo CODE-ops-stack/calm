@@ -7,6 +7,7 @@
 -keep class in.swatantra.focus.watchdog.SwatantraWatchdogService { *; }
 -keep class in.swatantra.focus.network.SafeStudyDnsVpnService { *; }
 -keep class in.swatantra.focus.lecture.UniversalLectureInspector { *; }
+-keep class in.swatantra.focus.widget.SwatantraFocusWidget { *; }
 
 # Keep Pure Kotlin Core Modules & Models for R8 Verification
 -keep class in.swatantra.focus.classifier.FourBucketClassifier { *; }

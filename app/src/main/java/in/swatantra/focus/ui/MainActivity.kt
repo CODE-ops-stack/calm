@@ -62,6 +62,8 @@ import `in`.swatantra.focus.dpc.AtomicDeprovisionManager
 import `in`.swatantra.focus.dpc.SwatantraAdminReceiver
 import `in`.swatantra.focus.ledger.FocusPersona
 import `in`.swatantra.focus.ledger.FocusSanctuaryStore
+import `in`.swatantra.focus.ledger.TimerMode
+import `in`.swatantra.focus.widget.SwatantraFocusWidget
 import `in`.swatantra.focus.lecture.UniversalLectureInspector
 import `in`.swatantra.focus.network.SafeStudyDnsVpnService
 import `in`.swatantra.focus.ota.FastOtaUpdater
@@ -252,6 +254,7 @@ class MainActivity : ComponentActivity() {
                     when (currentTab) {
                         SanctuaryTab.FOCUS -> {
                             val (habitIf, habitThen) = store.getHabitContract()
+                            val activeSched = remember(ticker, refreshTick) { store.getActiveScheduleNow() }
                             CommandDeckScreen(
                                 session = session,
                                 adultShieldActive = store.isAdultShieldEnabled(),
@@ -261,17 +264,20 @@ class MainActivity : ComponentActivity() {
                                 audioMode = store.getAmbientAudioMode(),
                                 habitTrigger = habitIf,
                                 habitAction = habitThen,
-                                onStartSession = { mins, strict, label, subject, audio ->
+                                activeScheduleLabel = activeSched?.label,
+                                onStartSession = { mins, strict, label, subject, audio, mode ->
                                     requestNotificationPermissionIfNeeded()
-                                    store.startFocusSession(mins, strict, label, subject, audio)
+                                    store.startFocusSession(mins, strict, label, subject, audio, timerMode = mode)
                                     if (strict) applyMissionLockAdultAndAntiBypassShield(this@MainActivity)
                                     SwatantraWatchdogService.syncNow(this@MainActivity)
+                                    SwatantraFocusWidget.updateAll(this@MainActivity)
                                     if (VpnService.prepare(this@MainActivity) == null) startDnsShieldService()
                                     uiRefreshBump.intValue++
                                 },
                                 onStopNonStrictSession = {
                                     store.stopNonStrictFocusSession()
                                     SwatantraWatchdogService.syncNow(this@MainActivity)
+                                    SwatantraFocusWidget.updateAll(this@MainActivity)
                                     uiRefreshBump.intValue++
                                 },
                                 onCycleEntertainmentCap = {
@@ -315,6 +321,9 @@ class MainActivity : ComponentActivity() {
                                 apps = installedApps,
                                 blockedPackages = store.getBlockedPackages(),
                                 perAppLimits = store.getAllPerAppLimits(),
+                                focusSchedules = store.getFocusSchedules(),
+                                ytStudyModeOn = store.isYouTubeStudyModeEnabled(),
+                                ytAllowedChannels = store.getYouTubeAllowedChannels(),
                                 onToggleAdultShield = { enabled ->
                                     store.setAdultShieldEnabled(enabled)
                                     if (enabled) requestVpnFlow() else startService(
@@ -346,6 +355,12 @@ class MainActivity : ComponentActivity() {
                                     store.setPerAppLimitMinutes(pkg, next)
                                     uiRefreshBump.intValue++
                                 },
+                                onToggleFocusSchedule = { id, en -> store.toggleFocusSchedule(id, en); uiRefreshBump.intValue++ },
+                                onAddFocusSchedule = { lbl, sH, sM, eH, eM -> store.addFocusSchedule(lbl, sH, sM, eH, eM); uiRefreshBump.intValue++ },
+                                onRemoveFocusSchedule = { id -> store.removeFocusSchedule(id); uiRefreshBump.intValue++ },
+                                onToggleYtStudyMode = { en -> store.setYouTubeStudyModeEnabled(en); uiRefreshBump.intValue++ },
+                                onAddYtChannel = { ch -> store.addYouTubeAllowedChannel(ch); uiRefreshBump.intValue++ },
+                                onRemoveYtChannel = { ch -> store.removeYouTubeAllowedChannel(ch); uiRefreshBump.intValue++ },
                             )
                         }
                         SanctuaryTab.INSIGHTS -> {
@@ -360,6 +375,20 @@ class MainActivity : ComponentActivity() {
                                 usageStatsEnabled = usageStatsOn,
                                 topUsedAppsToday = installedApps,
                                 parkedThoughts = store.getParkedThoughts(),
+                                todayFocusMinutes = store.getTodayFocusMinutes(),
+                                dailyGoalMinutes = store.getDailyFocusGoalMinutes(),
+                                subjectFocusMinutes = store.getSubjectFocusMinutesMap(),
+                                onCycleDailyGoal = {
+                                    val next = when (store.getDailyFocusGoalMinutes()) {
+                                        60 -> 120
+                                        120 -> 180
+                                        180 -> 240
+                                        else -> 60
+                                    }
+                                    store.setDailyFocusGoalMinutes(next)
+                                    SwatantraFocusWidget.updateAll(this@MainActivity)
+                                    uiRefreshBump.intValue++
+                                },
                                 onRequestUsageStats = requestUsageFlow,
                                 onAddThought = { note ->
                                     store.addParkedThought("Manual", note)

@@ -56,7 +56,7 @@ if (Test-Path ".\gradlew.bat") {
             "FocusSanctuaryStore", "FocusAudioEngine", "UsageInsightsRepository",
             "SwatantraWatchdogService", "SafeStudyDnsVpnService", "DnsPacketCodec",
             "AdultDomainCatalog", "MainActivity", "FamilySetupActivity",
-            "SafeUrlInterceptorActivity", "DisclosureType",
+            "SafeUrlInterceptorActivity", "DisclosureType", "SwatantraFocusWidget",
             "ParentTotpAuthenticator", "family.adguard-dns.com",
             "94.140.14.15", "clampEntertainmentLimitMinutes",
             "applyMissionLockAdultAndAntiBypassShield", "releaseMissionLockAdultAndAntiBypassShield"

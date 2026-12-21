@@ -4,11 +4,29 @@ import android.content.Context
 import android.os.SystemClock
 import `in`.swatantra.focus.dpc.ParentTotpAuthenticator
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 enum class FocusPersona {
     SELF_FOCUS,
     GUARDIAN_LOCK,
 }
+
+enum class TimerMode(val label: String) {
+    COUNTDOWN("Countdown"),
+    POMODORO("Pomodoro"),
+    STOPWATCH("Stopwatch"),
+}
+
+data class FocusSchedule(
+    val id: Long,
+    val label: String,
+    val startHour: Int,
+    val startMinute: Int,
+    val endHour: Int,
+    val endMinute: Int,
+    val enabled: Boolean,
+    val daysMask: Int = 127, // bit 0=Mon .. bit 6=Sun
+)
 
 enum class AmbientSoundMode(val title: String, val subtitle: String) {
     OFF("Silent Sanctuary", "Zero audio"),
@@ -32,6 +50,10 @@ data class FocusSessionState(
     val totalMs: Long,
     val remainingMs: Long,
     val lockboxRemainingMs: Long,
+    val timerMode: TimerMode = TimerMode.COUNTDOWN,
+    val isBreakPhase: Boolean = false,
+    val stopwatchElapsedMs: Long = 0L,
+    val pomodoroBreakMins: Int = 5,
 )
 
 /**
@@ -97,6 +119,58 @@ class FocusSanctuaryStore(context: Context) {
         private const val KEY_STREAK_DAYS = "focus_streak_days"
         private const val KEY_LAST_ACTIVE_DAY = "last_active_epoch_day"
         private const val KEY_DAILY_FOCUS_PREFIX = "daily_focus_mins_"
+        private const val KEY_DAILY_GOAL_MINS = "daily_focus_goal_mins"
+        private const val KEY_SUBJECT_MINUTES = "subject_focus_mins_csv"
+        private const val KEY_TIMER_MODE = "focus_timer_mode"
+        private const val KEY_IS_BREAK_PHASE = "focus_is_break_phase"
+        private const val KEY_STOPWATCH_ELAPSED_MS = "focus_stopwatch_elapsed_ms"
+        private const val KEY_POMODORO_BREAK_MINS = "focus_pomodoro_break_mins"
+        private const val KEY_FOCUS_SCHEDULES = "focus_schedules_lines"
+        private const val KEY_YT_STUDY_MODE = "yt_study_mode_enabled"
+        private const val KEY_YT_ALLOWED_CHANNELS = "yt_allowed_channels"
+
+        internal fun isWithinScheduleWindow(
+            schedule: FocusSchedule,
+            dayIndexMonZero: Int,
+            hour: Int,
+            minute: Int,
+        ): Boolean {
+            if (!schedule.enabled) return false
+            val cur = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
+            val start = schedule.startHour.coerceIn(0, 23) * 60 + schedule.startMinute.coerceIn(0, 59)
+            val end = schedule.endHour.coerceIn(0, 23) * 60 + schedule.endMinute.coerceIn(0, 59)
+            if (start == end) return false
+            val todayBit = 1 shl (dayIndexMonZero.mod(7))
+            val prevBit = 1 shl ((dayIndexMonZero - 1).mod(7))
+            return if (start < end) {
+                (schedule.daysMask and todayBit) != 0 && cur in start until end
+            } else {
+                // Overnight schedule (e.g. 22:30 -> 06:00)
+                val inLatePart = (schedule.daysMask and todayBit) != 0 && cur >= start
+                val inEarlyPart = (schedule.daysMask and prevBit) != 0 && cur < end
+                inLatePart || inEarlyPart
+            }
+        }
+
+        internal fun formatScheduleTime(hour: Int, minute: Int): String =
+            String.format(java.util.Locale.US, "%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+
+        internal fun normalizeChannelName(raw: String): String =
+            raw.trim().replace("|", " ").replace("\n", " ").take(48)
+
+        internal fun matchesYouTubeStudyAllowlist(textBlob: String, allowedChannels: Set<String>): Boolean {
+            if (allowedChannels.isEmpty() || textBlob.isBlank()) return false
+            val lower = textBlob.lowercase()
+            return allowedChannels.any { channel ->
+                val clean = channel.trim().lowercase()
+                clean.length >= 2 && lower.contains(clean)
+            }
+        }
+
+        internal fun computeDailyGoalProgress(todayMinutes: Int, goalMinutes: Int): Float {
+            val safeGoal = goalMinutes.coerceAtLeast(15)
+            return (todayMinutes.coerceAtLeast(0).toFloat() / safeGoal.toFloat()).coerceIn(0f, 1f)
+        }
 
         internal data class FocusStepResult(
             val nextFocusRemMs: Long,
@@ -358,8 +432,11 @@ class FocusSanctuaryStore(context: Context) {
         modeLabel: String,
         subject: String,
         audioMode: AmbientSoundMode,
+        timerMode: TimerMode = TimerMode.COUNTDOWN,
+        pomodoroBreakMins: Int = 5,
     ) {
         val safeMinutes = durationMinutes.coerceIn(5, 240)
+        val safeBreakMins = pomodoroBreakMins.coerceIn(3, 20)
         val totalMs = safeMinutes * 60_000L
         val nowElapsed = SystemClock.elapsedRealtime()
 
@@ -368,6 +445,10 @@ class FocusSanctuaryStore(context: Context) {
             .putBoolean(KEY_FOCUS_STRICT, strictLockbox)
             .putString(KEY_FOCUS_MODE_LABEL, modeLabel)
             .putString(KEY_FOCUS_SUBJECT, subject.ifBlank { "Deep Work" })
+            .putString(KEY_TIMER_MODE, timerMode.name)
+            .putBoolean(KEY_IS_BREAK_PHASE, false)
+            .putInt(KEY_POMODORO_BREAK_MINS, safeBreakMins)
+            .putLong(KEY_STOPWATCH_ELAPSED_MS, 0L)
             .putLong(KEY_FOCUS_TOTAL_MS, totalMs)
             .putLong(KEY_FOCUS_REMAINING_MS, totalMs)
             .putLong(KEY_FOCUS_LAST_ELAPSED, nowElapsed)
@@ -391,7 +472,9 @@ class FocusSanctuaryStore(context: Context) {
 
         prefs.edit()
             .putBoolean(KEY_FOCUS_ACTIVE, false)
+            .putBoolean(KEY_IS_BREAK_PHASE, false)
             .putLong(KEY_FOCUS_REMAINING_MS, 0L)
+            .putLong(KEY_STOPWATCH_ELAPSED_MS, 0L)
             .putLong(KEY_LOCKBOX_REMAINING_MS, 0L)
             .putInt(KEY_FOCUS_CREDITED_MINS, 0)
             .putBoolean(KEY_FOCUS_STRICT, false)
@@ -400,66 +483,126 @@ class FocusSanctuaryStore(context: Context) {
 
     /**
      * Advances monotonic timers safely across cold reboots (`elapsedRealtime` < previous sample).
-     * Never extends timers unexpectedly or allows wall-clock rollback bypasses.
+     * Supports Countdown, Pomodoro auto-break, and Stopwatch count-up modes.
      */
     @Synchronized
     fun syncAndGetFocusSession(nowElapsed: Long = SystemClock.elapsedRealtime()): FocusSessionState {
         val active = prefs.getBoolean(KEY_FOCUS_ACTIVE, false)
         val strict = prefs.getBoolean(KEY_FOCUS_STRICT, false)
-        val totalMs = prefs.getLong(KEY_FOCUS_TOTAL_MS, 25 * 60_000L)
+        val timerMode = TimerMode.entries.firstOrNull { it.name == prefs.getString(KEY_TIMER_MODE, TimerMode.COUNTDOWN.name) }
+            ?: TimerMode.COUNTDOWN
+        var isBreakPhase = prefs.getBoolean(KEY_IS_BREAK_PHASE, false)
+        val breakMins = prefs.getInt(KEY_POMODORO_BREAK_MINS, 5).coerceIn(3, 20)
+        var totalMs = prefs.getLong(KEY_FOCUS_TOTAL_MS, 25 * 60_000L)
         var focusRem = prefs.getLong(KEY_FOCUS_REMAINING_MS, 0L)
+        var stopwatchElapsed = prefs.getLong(KEY_STOPWATCH_ELAPSED_MS, 0L)
         val prevFocusSample = prefs.getLong(KEY_FOCUS_LAST_ELAPSED, nowElapsed)
         var lockRem = prefs.getLong(KEY_LOCKBOX_REMAINING_MS, 0L)
         val prevLockSample = prefs.getLong(KEY_LOCKBOX_LAST_ELAPSED, nowElapsed)
+        val prevCredited = prefs.getInt(KEY_FOCUS_CREDITED_MINS, 0)
+        val subject = prefs.getString(KEY_FOCUS_SUBJECT, "Deep Work") ?: "Deep Work"
 
-        val step = computeTimerStep(
-            active = active,
-            totalMs = totalMs,
-            focusRemMs = focusRem,
-            prevFocusElapsedMs = prevFocusSample,
-            lockRemMs = lockRem,
-            prevLockElapsedMs = prevLockSample,
-            prevCreditedMins = prefs.getInt(KEY_FOCUS_CREDITED_MINS, 0),
-            nowElapsedMs = nowElapsed,
-        )
-
+        var newlyEarnedMins = 0
+        var sessionJustFinished = false
+        var activeAfter = active
         val editor = prefs.edit()
-        if (active) {
-            focusRem = step.nextFocusRemMs
+
+        if (active && timerMode == TimerMode.STOPWATCH) {
+            val delta = if (nowElapsed >= prevFocusSample) (nowElapsed - prevFocusSample).coerceAtLeast(0L) else 0L
+            stopwatchElapsed += delta
+            val wholeMins = (stopwatchElapsed / 60_000L).toInt()
+            newlyEarnedMins = (wholeMins - prevCredited).coerceAtLeast(0)
             editor.putLong(KEY_FOCUS_LAST_ELAPSED, nowElapsed)
-            editor.putLong(KEY_FOCUS_REMAINING_MS, focusRem)
-            editor.putInt(KEY_FOCUS_CREDITED_MINS, step.nextCreditedMins)
-            if (step.sessionJustFinished) {
-                editor.putBoolean(KEY_FOCUS_ACTIVE, false)
+            editor.putLong(KEY_STOPWATCH_ELAPSED_MS, stopwatchElapsed)
+            editor.putInt(KEY_FOCUS_CREDITED_MINS, prevCredited + newlyEarnedMins)
+        } else {
+            val step = computeTimerStep(
+                active = active,
+                totalMs = totalMs,
+                focusRemMs = focusRem,
+                prevFocusElapsedMs = prevFocusSample,
+                lockRemMs = lockRem,
+                prevLockElapsedMs = prevLockSample,
+                prevCreditedMins = prevCredited,
+                nowElapsedMs = nowElapsed,
+            )
+
+            if (active) {
+                focusRem = step.nextFocusRemMs
+                editor.putLong(KEY_FOCUS_LAST_ELAPSED, nowElapsed)
+                if (!isBreakPhase) {
+                    newlyEarnedMins = step.newlyEarnedMins
+                }
+                if (step.sessionJustFinished) {
+                    if (timerMode == TimerMode.POMODORO && !isBreakPhase) {
+                        // Transition smoothly into Pomodoro recovery break without releasing active lockbox
+                        isBreakPhase = true
+                        totalMs = breakMins * 60_000L
+                        focusRem = totalMs
+                        sessionJustFinished = true
+                        editor.putBoolean(KEY_IS_BREAK_PHASE, true)
+                        editor.putLong(KEY_FOCUS_TOTAL_MS, totalMs)
+                        editor.putLong(KEY_FOCUS_REMAINING_MS, focusRem)
+                        editor.putInt(KEY_FOCUS_CREDITED_MINS, 0)
+                    } else {
+                        val wasBreak = isBreakPhase
+                        isBreakPhase = false
+                        activeAfter = false
+                        editor.putBoolean(KEY_IS_BREAK_PHASE, false)
+                        editor.putBoolean(KEY_FOCUS_ACTIVE, false)
+                        editor.putLong(KEY_FOCUS_REMAINING_MS, 0L)
+                        editor.putInt(KEY_FOCUS_CREDITED_MINS, 0)
+                        if (!wasBreak) sessionJustFinished = true
+                    }
+                } else {
+                    editor.putLong(KEY_FOCUS_REMAINING_MS, focusRem)
+                    editor.putInt(KEY_FOCUS_CREDITED_MINS, step.nextCreditedMins)
+                }
+            }
+
+            if (lockRem > 0L) {
+                lockRem = step.nextLockRemMs
+                editor.putLong(KEY_LOCKBOX_LAST_ELAPSED, nowElapsed)
+                editor.putLong(KEY_LOCKBOX_REMAINING_MS, lockRem)
+                if (step.lockJustExpired) {
+                    editor.putBoolean(KEY_FOCUS_STRICT, false)
+                    legacyStudyPrefs.edit().putBoolean("mission_lock_active", false).commit()
+                }
             }
         }
 
-        if (lockRem > 0L) {
-            lockRem = step.nextLockRemMs
+        if (active && timerMode == TimerMode.STOPWATCH && lockRem > 0L) {
+            val lockDelta = if (nowElapsed >= prevLockSample) (nowElapsed - prevLockSample).coerceAtLeast(0L) else 0L
+            lockRem = (lockRem - lockDelta).coerceAtLeast(0L)
             editor.putLong(KEY_LOCKBOX_LAST_ELAPSED, nowElapsed)
             editor.putLong(KEY_LOCKBOX_REMAINING_MS, lockRem)
-            if (step.lockJustExpired) {
+            if (lockRem == 0L) {
                 editor.putBoolean(KEY_FOCUS_STRICT, false)
                 legacyStudyPrefs.edit().putBoolean("mission_lock_active", false).commit()
             }
         }
         editor.commit()
 
-        if (step.newlyEarnedMins > 0) {
-            addFocusMinutesToday(step.newlyEarnedMins)
+        if (newlyEarnedMins > 0) {
+            addFocusMinutesToday(newlyEarnedMins)
+            recordSubjectFocusMinutes(subject, newlyEarnedMins)
         }
-        if (step.sessionJustFinished) {
+        if (sessionJustFinished) {
             onFocusSessionCompleted()
         }
 
         return FocusSessionState(
-            active = active && focusRem > 0L,
+            active = activeAfter && (timerMode == TimerMode.STOPWATCH || focusRem > 0L),
             strictLockbox = (strict && lockRem > 0L) || isMissionLockActive(),
-            modeLabel = prefs.getString(KEY_FOCUS_MODE_LABEL, "Deep Work") ?: "Deep Work",
-            subject = prefs.getString(KEY_FOCUS_SUBJECT, "Deep Work") ?: "Deep Work",
+            modeLabel = if (isBreakPhase) "Break" else (prefs.getString(KEY_FOCUS_MODE_LABEL, "Deep Work") ?: "Deep Work"),
+            subject = subject,
             totalMs = totalMs,
             remainingMs = focusRem,
             lockboxRemainingMs = lockRem,
+            timerMode = timerMode,
+            isBreakPhase = isBreakPhase,
+            stopwatchElapsedMs = stopwatchElapsed,
+            pomodoroBreakMins = breakMins,
         )
     }
 
@@ -616,6 +759,135 @@ class FocusSanctuaryStore(context: Context) {
     fun getSessionsCompletedCount(): Int = prefs.getInt(KEY_SESSIONS_COMPLETED, 0)
     fun getStreakDays(): Int = prefs.getInt(KEY_STREAK_DAYS, 0)
 
+    // --- Daily Focus Goal & Subject-Wise Analytics (Regain Parity) ---
+
+    fun getDailyFocusGoalMinutes(): Int = prefs.getInt(KEY_DAILY_GOAL_MINS, 120).coerceIn(15, 480)
+
+    fun setDailyFocusGoalMinutes(minutes: Int) {
+        prefs.edit().putInt(KEY_DAILY_GOAL_MINS, minutes.coerceIn(15, 480)).apply()
+    }
+
+    fun getTodayFocusMinutes(): Int {
+        val dayKey = "$KEY_DAILY_FOCUS_PREFIX${LocalDate.now().toEpochDay()}"
+        return prefs.getInt(dayKey, 0)
+    }
+
+    private fun recordSubjectFocusMinutes(subject: String, minutes: Int) {
+        if (minutes <= 0) return
+        val cleanSub = subject.trim().replace(";", " ").replace("=", " ").ifBlank { "Deep Work" }.take(32)
+        val map = getSubjectFocusMinutesMap().toMutableMap()
+        map[cleanSub] = (map[cleanSub] ?: 0) + minutes
+        val serialized = map.entries
+            .sortedByDescending { it.value }
+            .take(15)
+            .joinToString(";") { "${it.key}=${it.value}" }
+        prefs.edit().putString(KEY_SUBJECT_MINUTES, serialized).apply()
+    }
+
+    fun getSubjectFocusMinutesMap(): Map<String, Int> {
+        val raw = prefs.getString(KEY_SUBJECT_MINUTES, "").orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        raw.split(';').forEach { entry ->
+            val idx = entry.lastIndexOf('=')
+            if (idx > 0) {
+                val key = entry.substring(0, idx).trim()
+                val valMins = entry.substring(idx + 1).toIntOrNull() ?: 0
+                if (key.isNotEmpty() && valMins > 0) out[key] = valMins
+            }
+        }
+        return out
+    }
+
+    // --- Smart Focus Schedules (Automated Study & Bedtime Windows) ---
+
+    fun getFocusSchedules(): List<FocusSchedule> {
+        val raw = prefs.getString(KEY_FOCUS_SCHEDULES, null)
+        if (raw == null) {
+            return DEFAULT_FOCUS_SCHEDULES
+        }
+        if (raw.isBlank()) return emptyList()
+        return raw.lines().mapNotNull { line ->
+            val p = line.split('|')
+            if (p.size < 8) return@mapNotNull null
+            FocusSchedule(
+                id = p[0].toLongOrNull() ?: return@mapNotNull null,
+                label = p[1],
+                startHour = p[2].toIntOrNull() ?: 6,
+                startMinute = p[3].toIntOrNull() ?: 0,
+                endHour = p[4].toIntOrNull() ?: 8,
+                endMinute = p[5].toIntOrNull() ?: 0,
+                enabled = p[6] == "1",
+                daysMask = p[7].toIntOrNull() ?: 127,
+            )
+        }
+    }
+
+    private fun saveFocusSchedules(items: List<FocusSchedule>) {
+        val serialized = items.take(12).joinToString("\n") { s ->
+            val cleanLabel = s.label.trim().replace("|", " ").replace("\n", " ").ifBlank { "Focus Block" }.take(32)
+            "${s.id}|$cleanLabel|${s.startHour}|${s.startMinute}|${s.endHour}|${s.endMinute}|${if (s.enabled) "1" else "0"}|${s.daysMask}"
+        }
+        prefs.edit().putString(KEY_FOCUS_SCHEDULES, serialized).apply()
+    }
+
+    fun toggleFocusSchedule(id: Long, enabled: Boolean) {
+        if (!enabled && isStrictLockActive()) return
+        val next = getFocusSchedules().map { if (it.id == id) it.copy(enabled = enabled) else it }
+        saveFocusSchedules(next)
+    }
+
+    fun addFocusSchedule(label: String, startHour: Int, startMinute: Int, endHour: Int, endMinute: Int) {
+        val existing = getFocusSchedules()
+        val nextId = (existing.maxOfOrNull { it.id } ?: 100L) + 1L
+        val item = FocusSchedule(
+            id = nextId,
+            label = label.trim().ifBlank { "Study Window" }.take(32),
+            startHour = startHour.coerceIn(0, 23),
+            startMinute = startMinute.coerceIn(0, 59),
+            endHour = endHour.coerceIn(0, 23),
+            endMinute = endMinute.coerceIn(0, 59),
+            enabled = true,
+            daysMask = 127,
+        )
+        saveFocusSchedules(existing + item)
+    }
+
+    fun removeFocusSchedule(id: Long) {
+        if (isStrictLockActive()) return
+        saveFocusSchedules(getFocusSchedules().filterNot { it.id == id })
+    }
+
+    fun getActiveScheduleNow(now: LocalDateTime = LocalDateTime.now()): FocusSchedule? {
+        val monZero = now.dayOfWeek.value - 1
+        return getFocusSchedules().firstOrNull { isWithinScheduleWindow(it, monZero, now.hour, now.minute) }
+    }
+
+    // --- YouTube Study Mode (Whitelist Channels + Feed Guard) ---
+
+    fun isYouTubeStudyModeEnabled(): Boolean = prefs.getBoolean(KEY_YT_STUDY_MODE, false)
+
+    fun setYouTubeStudyModeEnabled(enabled: Boolean) {
+        if (!enabled && isStrictLockActive()) return
+        prefs.edit().putBoolean(KEY_YT_STUDY_MODE, enabled).apply()
+    }
+
+    fun getYouTubeAllowedChannels(): Set<String> =
+        prefs.getStringSet(KEY_YT_ALLOWED_CHANNELS, DEFAULT_YT_STUDY_CHANNELS)?.toSet() ?: DEFAULT_YT_STUDY_CHANNELS
+
+    fun addYouTubeAllowedChannel(channel: String) {
+        val clean = normalizeChannelName(channel)
+        if (clean.length < 2) return
+        val next = getYouTubeAllowedChannels().toMutableSet().apply { add(clean) }
+        prefs.edit().putStringSet(KEY_YT_ALLOWED_CHANNELS, next).apply()
+    }
+
+    fun removeYouTubeAllowedChannel(channel: String) {
+        if (isStrictLockActive()) return
+        val next = getYouTubeAllowedChannels().toMutableSet().apply { remove(channel) }
+        prefs.edit().putStringSet(KEY_YT_ALLOWED_CHANNELS, next).apply()
+    }
+
     private fun constantTimeEqualsHex(a: String, b: String): Boolean {
         if (a.length != b.length || a.isEmpty()) return false
         var diff = 0
@@ -631,5 +903,23 @@ class FocusSanctuaryStore(context: Context) {
         "in.mohalla.sharechat",
         "in.mohalla.video",
         "com.netflix.mediaclient",
+    )
+
+    private val DEFAULT_FOCUS_SCHEDULES = listOf(
+        FocusSchedule(1L, "Morning Deep Study", 6, 0, 8, 30, enabled = false),
+        FocusSchedule(2L, "Evening Revision", 18, 0, 21, 0, enabled = false),
+        FocusSchedule(3L, "Bedtime Detox", 22, 30, 6, 0, enabled = false),
+    )
+
+    private val DEFAULT_YT_STUDY_CHANNELS = setOf(
+        "Physics Wallah",
+        "Khan Academy",
+        "MIT OpenCourseWare",
+        "3Blue1Brown",
+        "NCERT",
+        "Unacademy",
+        "Gate Smashers",
+        "Apna College",
+        "Neso Academy",
     )
 }

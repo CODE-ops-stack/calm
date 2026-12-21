@@ -217,9 +217,33 @@ fun FocusCountdownRing(
             val inset = strokePx / 2f
             val arcSize = Size(size.width - strokePx, size.height - strokePx)
 
-            // Subtle degree ticks around outer bezel
+            // Obsidian-Gold ambient focus halo (unique Swatantra Focus OS look)
             val radius = size.minDimension / 2f
             val center = Offset(size.width / 2f, size.height / 2f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        ringColor.copy(alpha = if (strictLocked) 0.14f else 0.08f),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                    radius = radius * 1.05f,
+                ),
+                radius = radius * 1.05f,
+                center = center,
+            )
+            // Subtle outer hairline bezel
+            drawArc(
+                color = ringColor.copy(alpha = 0.22f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(1f, 1f),
+                size = Size(size.width - 2f, size.height - 2f),
+                style = Stroke(width = 1.dp.toPx()),
+            )
+
+            // Subtle degree ticks around outer bezel
             for (deg in 0 until 360 step 15) {
                 val rad = deg * PI / 180.0
                 val inner = radius - strokePx - 8f
@@ -386,6 +410,38 @@ fun WeeklyFocusChart(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun GoalProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    heightDp: Int = 10,
+    fillColor: Color = SwatantraColors.SafetyYellow,
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heightDp.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(SwatantraColors.ElevatedTile)
+            .border(1.dp, SwatantraColors.HairlineBorder, RoundedCornerShape(999.dp)),
+    ) {
+        if (clamped > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(clamped.coerceAtLeast(0.04f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(SwatantraColors.WarmAmber, fillColor, SwatantraColors.ElectricGold),
+                        ),
+                    ),
+            )
         }
     }
 }

@@ -1,14 +1,16 @@
 ﻿=== SWATANTRA v8.0 PLAY STORE & BLACK-YELLOW SANCTUARY AUDIT PROOF ===
 Version: 8.0.0-play (versionCode=720, minSdk=30, targetSdk=35)
 Package: in.swatantra.focus
-Verified UTC: 2026-12-20T19:09Z
+Verified UTC: 2026-12-21T04:01Z
 
 [RELEASE ARTIFACTS]
-APK: dist/swatantra-v8.0-play.apk (1840778 bytes, SHA-256: 5C6C4A2DBD971496B9FE9116A78A401F584A7C6288C17A08481D1629ED4BADD3, zipalign=4, apksigner v2=true v3=true)
-AAB: dist/swatantra-v8.0-play.aab (2468658 bytes, SHA-256: 8C38016DC15C1EBAEB09BCDBC461E7B57ACEF372D34610B8011449433CB9D5C5)
-DEX Symbols Verified: 26/26 (including UniversalLectureInspector, FocusSanctuaryStore, SafeStudyDnsVpnService, family.adguard-dns.com, 94.140.14.15, clampEntertainmentLimitMinutes)
+APK: dist/swatantra-v8.0-play.apk (1877810 bytes, SHA-256: 156F4CAC05E0A925F8E743AC8F4D967DA613CF46C8D014ADD9C92690EDCCF1E8, zipalign=4, apksigner v2=true v3=true)
+AAB: dist/swatantra-v8.0-play.aab (2524494 bytes, SHA-256: 15565C7006A5BBE7278856DF84CE17F50E041558D8516391FB32A59DD324CEA2)
+DEX Symbols Verified: 27/27 (including UniversalLectureInspector, FocusSanctuaryStore, SafeStudyDnsVpnService, SwatantraFocusWidget, family.adguard-dns.com, 94.140.14.15, clampEntertainmentLimitMinutes)
 
-[JUNIT RELEASE VERIFICATION — 15/15 PASS]
+[JUNIT RELEASE VERIFICATION — 19/19 PASS]
+Suite: in.swatantra.focus.RegainParityVerificationTest
+Result: tests="4" skipped="0" failures="0" errors="0"
 Suite: in.swatantra.focus.StudentScenarioVerificationTest
 Result: tests="4" skipped="0" failures="0" errors="0"
 Suite: in.swatantra.focus.SwatantraProductionVerificationTest
@@ -19,22 +21,17 @@ lintDebug: 0 errors
 lintVitalRelease: 0 errors
 assembleRelease / bundleRelease: BUILD SUCCESSFUL
 
-[LIVE PIXEL_6 ANDROID 14 QA — scripts/qa_agent_runner.sh student_flow (SWATANTRA_SKIP_DO=1)]
-Result: 23/24 PASS, 1 selector/scroll FAIL (P1 Habit Contract input_habit_then below viewport; fixed in scripts/qa_agent_runner.sh post-run), 0 FATAL EXCEPTION crashes, 0 ANR hangs, TOTAL PSS: 45360 KB
-Verified Live:
-- P1: Onboarding, ProminentDisclosureDialog, 25m Pomodoro, Brown Noise, HoldToCommitButton non-strict start/end, Thought Park & Resolve
-- P2: FamilySetupActivity PIN/TOTP/Recovery save, custom blocked domain (reddit.com), Strict Lockbox engage, cold reboot persistence, WatchdogService active, wrong PIN rejection, live RFC 6238 TOTP unlock
-- P3: UniversalLectureInspector single-fire GLOBAL_ACTION_BACK + SafeUrlInterceptorActivity (STRICT LOCKBOX SETTINGS GUARD), Insights dashboard, Recovery Key unlock
-
-[ROOT-CAUSE BUGS FIXED THIS SESSION]
-1. AndroidManifest.xml <queries>: Added MAIN/HOME intent query so resolveHomePackage() resolves the real launcher on Android 11+ instead of com.android.settings (FallbackHome).
-2. UniversalLectureInspector.kt: Never cache settingsAndInstallerPackages or "android" as home; added tryConsumeInterceptCooldown(1_500L) BEFORE performGlobalAction(GLOBAL_ACTION_BACK) across Settings, Browser, and Short-Form guards to stop back-press storms from dismissing SafeUrlInterceptorActivity.
-3. FamilySetupActivity.kt: Added .imePadding() on scrollable Column + ImeAction.Next/Done focus flow.
-4. scripts/qa_agent_runner.sh: Fixed hide_keyboard_if_open to use keyevent 4 (Gboard ignores keyevent 111 on Android 14), added scroll_down before input_habit_then and Chrome row switch, tightened P3 assertions.
+[REGAIN-PARITY ON-DEVICE FEATURES ADDED ALONGSIDE SWATANTRA CORE]
+1. TimerMode (Countdown / Pomodoro Auto-Break / Stopwatch) + custom -5m/+5m duration controls in CommandDeckScreen & FocusSanctuaryStore.
+2. Smart Focus Schedules (Morning Deep Study, Evening Revision, Bedtime Detox overnight window + custom add/delete/toggle) enforced in FocusBucketClassifier.
+3. YouTube Study Mode (editable allowed educational channels whitelist + distracting home/trending feed guard) inside ShieldsScreen & UniversalLectureInspector.
+4. Daily Focus Goal Progress (60/120/180/240m cycle) + Subject-Wise Focus Breakdown bars in InsightsScreen.
+5. Home-Screen Focus Widget (SwatantraFocusWidget — OLED Black & Safety Yellow, zero extra permissions) updated from MainActivity & SwatantraWatchdogService.
+6. Unique Obsidian-Gold Focus OS halo ring & outer hairline bezel in SwatantraComponents (preserving #000000 / #FACC15).
 
 [ZERO-HARM, CRON & PLAY STORE COMPLIANCE]
 wipeData / wipeDevice occurrences in app/src/main: 0
-Play-blocked permissions (REQUEST_INSTALL_PACKAGES, REQUEST_DELETE_PACKAGES, USE_EXACT_ALARM, QUERY_ALL_PACKAGES, READ_PHONE_STATE, ANSWER_PHONE_CALLS, SwatantraInCallService) in AndroidManifest.xml: 0
+Play-blocked / overlay permissions (REQUEST_INSTALL_PACKAGES, REQUEST_DELETE_PACKAGES, USE_EXACT_ALARM, QUERY_ALL_PACKAGES, READ_PHONE_STATE, ANSWER_PHONE_CALLS, SwatantraInCallService, SYSTEM_ALERT_WINDOW) in AndroidManifest.xml: 0
 4 Daily IST Cron Slots in .github/workflows/swatantra-qa-emulator.yml: unaltered ('30 23 * * *', '30 6 * * *', '30 10 * * *', '30 14 * * *')
 Black & Yellow Material 3 Theme: TrueBlack (#000000) / SafetyYellow (#FACC15)
 On-device Adult & Anti-DoH DNS Firewall: family.adguard-dns.com:853 (DoT) + 94.140.14.15:53 (UDP fallback) + IPv4 (/32) + IPv6 (/128 RFC 8200)

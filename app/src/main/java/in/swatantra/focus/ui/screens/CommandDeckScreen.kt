@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import `in`.swatantra.focus.ledger.AmbientSoundMode
 import `in`.swatantra.focus.ledger.FocusSessionState
+import `in`.swatantra.focus.ledger.TimerMode
 import `in`.swatantra.focus.ui.components.FocusCountdownRing
 import `in`.swatantra.focus.ui.components.HoldToCommitButton
 import `in`.swatantra.focus.ui.components.SanctuaryCard
@@ -54,7 +55,8 @@ fun CommandDeckScreen(
     audioMode: AmbientSoundMode,
     habitTrigger: String,
     habitAction: String,
-    onStartSession: (durationMins: Int, strictLockbox: Boolean, modeLabel: String, subject: String, audio: AmbientSoundMode) -> Unit,
+    activeScheduleLabel: String? = null,
+    onStartSession: (durationMins: Int, strictLockbox: Boolean, modeLabel: String, subject: String, audio: AmbientSoundMode, timerMode: TimerMode) -> Unit,
     onStopNonStrictSession: () -> Unit,
     onCycleEntertainmentCap: () -> Unit,
     onSelectAudioMode: (AmbientSoundMode) -> Unit,
@@ -62,6 +64,8 @@ fun CommandDeckScreen(
     onOpenGuardianUnlock: () -> Unit,
 ) {
     var chosenDurationMins by rememberSaveable { mutableIntStateOf(50) }
+    var chosenTimerModeName by rememberSaveable { mutableStateOf(TimerMode.POMODORO.name) }
+    val chosenTimerMode = TimerMode.entries.firstOrNull { it.name == chosenTimerModeName } ?: TimerMode.POMODORO
     var strictLockbox by rememberSaveable { mutableStateOf(true) }
     var subjectText by remember(session.active) { mutableStateOf(if (session.active) session.subject else "Deep Study") }
     var editingHabit by remember { mutableStateOf(false) }
@@ -100,22 +104,46 @@ fun CommandDeckScreen(
         }
 
         // Focus Sanctuary Countdown Card
+        if (activeScheduleLabel != null) {
+            StatusBadgePill(
+                label = "SCHEDULE ACTIVE: ${activeScheduleLabel.uppercase()}",
+                accentColor = SwatantraColors.SafetyYellow,
+            )
+        }
         SanctuaryCard(highlighted = session.active || session.strictLockbox) {
+            val isStopwatchActive = session.active && session.timerMode == TimerMode.STOPWATCH
+            val isStopwatchSelected = !session.active && chosenTimerMode == TimerMode.STOPWATCH
             val totalMs = if (session.active) session.totalMs.coerceAtLeast(1L) else chosenDurationMins * 60_000L
-            val displayMs = if (session.active) session.remainingMs else chosenDurationMins * 60_000L
+            val displayMs = when {
+                isStopwatchActive -> session.stopwatchElapsedMs
+                session.active -> session.remainingMs
+                isStopwatchSelected -> 0L
+                else -> chosenDurationMins * 60_000L
+            }
             val mins = (displayMs / 60_000L).toInt()
             val secs = ((displayMs % 60_000L) / 1000L).toInt()
             val timeLabel = String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
-            val progress = if (session.active) (session.remainingMs.toFloat() / totalMs.toFloat()) else 1f
+            val progress = when {
+                isStopwatchActive -> ((session.stopwatchElapsedMs % 3_600_000L).toFloat() / 3_600_000f).coerceIn(0.03f, 1f)
+                session.active -> (session.remainingMs.toFloat() / totalMs.toFloat())
+                else -> 1f
+            }
 
             FocusCountdownRing(
                 progress = progress,
                 timeLabel = timeLabel,
-                modeTag = if (session.active) session.modeLabel.uppercase() else chosenModeLabel.uppercase(),
-                subtitle = if (session.active) {
-                    if (session.strictLockbox) "Strict Lockbox Active • Cannot Bypass" else "Active Session • ${session.subject}"
-                } else {
-                    if (strictLockbox) "Strict Lockbox Armed • Tamper Guard ON" else "Flexible Session • Urge Surf Active"
+                modeTag = when {
+                    session.active && session.isBreakPhase -> "RECOVERY BREAK"
+                    session.active -> session.timerMode.label.uppercase()
+                    else -> chosenTimerMode.label.uppercase()
+                },
+                subtitle = when {
+                    session.active && session.isBreakPhase -> "Short recovery • Stretch & hydrate"
+                    isStopwatchActive -> "Stopwatch • ${session.subject}"
+                    session.active && session.strictLockbox -> "Strict Lockbox Active • Cannot Bypass"
+                    session.active -> "Active Session • ${session.subject}"
+                    strictLockbox -> "Strict Lockbox Armed • Tamper Guard ON"
+                    else -> "Flexible Session • Urge Surf Active"
                 },
                 strictLocked = session.strictLockbox || strictLockbox,
             )
@@ -124,33 +152,85 @@ fun CommandDeckScreen(
 
             if (!session.active) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    presets.forEach { (minsOption, title) ->
-                        val selected = chosenDurationMins == minsOption
+                    TimerMode.entries.forEach { mode ->
+                        val selected = chosenTimerMode == mode
                         Surface(
-                            modifier = Modifier.clickable { chosenDurationMins = minsOption },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("mode_${mode.name.lowercase()}")
+                                .clickable { chosenTimerModeName = mode.name },
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) SwatantraColors.SafetyYellow else SwatantraColors.ElevatedTile,
                             border = BorderStroke(1.dp, if (selected) SwatantraColors.SafetyYellow else SwatantraColors.HairlineBorder),
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text(
-                                    text = "${minsOption}m",
-                                    color = if (selected) SwatantraColors.TrueBlack else SwatantraColors.CrispWhite,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 14.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                                Text(
-                                    text = title,
-                                    color = if (selected) SwatantraColors.TrueBlack.copy(alpha = 0.78f) else SwatantraColors.AshGray,
-                                    fontSize = 10.sp,
-                                )
-                            }
+                            Text(
+                                text = mode.label.uppercase(),
+                                color = if (selected) SwatantraColors.TrueBlack else SwatantraColors.AshGray,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+                            )
                         }
                     }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                if (chosenTimerMode != TimerMode.STOPWATCH) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            modifier = Modifier.testTag("btn_dur_minus").clickable { chosenDurationMins = (chosenDurationMins - 5).coerceAtLeast(5) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = SwatantraColors.ElevatedTile,
+                            border = BorderStroke(1.dp, SwatantraColors.HairlineBorder),
+                        ) {
+                            Text("-5m", color = SwatantraColors.SafetyYellow, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp))
+                        }
+                        presets.forEach { (minsOption, title) ->
+                            val selected = chosenDurationMins == minsOption
+                            Surface(
+                                modifier = Modifier.clickable { chosenDurationMins = minsOption },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) SwatantraColors.SafetyYellow else SwatantraColors.ElevatedTile,
+                                border = BorderStroke(1.dp, if (selected) SwatantraColors.SafetyYellow else SwatantraColors.HairlineBorder),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                    Text(
+                                        text = "${minsOption}m",
+                                        color = if (selected) SwatantraColors.TrueBlack else SwatantraColors.CrispWhite,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 14.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        text = title,
+                                        color = if (selected) SwatantraColors.TrueBlack.copy(alpha = 0.78f) else SwatantraColors.AshGray,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.testTag("btn_dur_plus").clickable { chosenDurationMins = (chosenDurationMins + 5).coerceAtMost(240) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = SwatantraColors.ElevatedTile,
+                            border = BorderStroke(1.dp, SwatantraColors.HairlineBorder),
+                        ) {
+                            Text("+5m", color = SwatantraColors.SafetyYellow, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp))
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Stopwatch counts up continuously and logs every focused minute to your daily goal & subject stats.",
+                        color = SwatantraColors.AshGray,
+                        fontSize = 12.sp,
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -192,11 +272,16 @@ fun CommandDeckScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
                 HoldToCommitButton(
-                    label = if (strictLockbox) "ENGAGE STRICT LOCKBOX (${chosenDurationMins}M)" else "START FOCUS SESSION (${chosenDurationMins}M)",
+                    label = when {
+                        chosenTimerMode == TimerMode.STOPWATCH && strictLockbox -> "ENGAGE LOCKBOX STOPWATCH (${chosenDurationMins}M)"
+                        chosenTimerMode == TimerMode.STOPWATCH -> "START STOPWATCH SESSION"
+                        strictLockbox -> "ENGAGE STRICT LOCKBOX (${chosenDurationMins}M)"
+                        else -> "START FOCUS SESSION (${chosenDurationMins}M)"
+                    },
                     modifier = Modifier.testTag("btn_engage_lockbox"),
                     sublabel = "HOLD 1.3s TO COMMIT INTENTIONALLY",
                     onCommit = {
-                        onStartSession(chosenDurationMins, strictLockbox, chosenModeLabel, subjectText.trim(), audioMode)
+                        onStartSession(chosenDurationMins, strictLockbox, chosenModeLabel, subjectText.trim(), audioMode, chosenTimerMode)
                     },
                 )
                 if (session.strictLockbox) {

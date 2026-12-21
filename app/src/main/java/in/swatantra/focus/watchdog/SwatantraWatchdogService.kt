@@ -21,6 +21,7 @@ import `in`.swatantra.focus.ledger.FocusSanctuaryStore
 import `in`.swatantra.focus.network.SafeStudyDnsVpnService
 import `in`.swatantra.focus.stats.UsageInsightsRepository
 import `in`.swatantra.focus.ui.MainActivity
+import `in`.swatantra.focus.widget.SwatantraFocusWidget
 
 /**
  * Play-Store compliant Focus Sanctuary Foreground Service.
@@ -135,8 +136,8 @@ class SwatantraWatchdogService : Service() {
             lastEntUsageSampleMs = todayEntMs
         }
 
-        // Audio sync: automatically stops soundscape when focus countdown finishes
-        if (session.active) {
+        // Audio sync: automatically stops soundscape during Pomodoro recovery breaks or when finished
+        if (session.active && !session.isBreakPhase) {
             val mode = store.getAmbientAudioMode()
             if (FocusAudioEngine.getCurrentMode() != mode) {
                 FocusAudioEngine.setMode(mode)
@@ -173,12 +174,13 @@ class SwatantraWatchdogService : Service() {
             }
         }
 
-        // Update notification
+        // Update notification & home-screen widget
         val nm = getSystemService(NotificationManager::class.java)
         nm?.notify(
             NOTIFICATION_ID,
             buildStatusNotification(session.active, session.strictLockbox, session.remainingMs, session.subject),
         )
+        SwatantraFocusWidget.updateAll(this)
 
         // Stop watchdog cleanly when idle & Adult Shield off (low battery impact)
         if (!session.active && !session.strictLockbox && !store.isAdultShieldEnabled()) {

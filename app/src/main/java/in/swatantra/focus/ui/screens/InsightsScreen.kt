@@ -30,8 +30,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import `in`.swatantra.focus.ledger.FocusSanctuaryStore
 import `in`.swatantra.focus.ledger.ParkedThought
 import `in`.swatantra.focus.stats.ManagedAppInfo
+import `in`.swatantra.focus.ui.components.GoalProgressBar
 import `in`.swatantra.focus.ui.components.SanctuaryCard
 import `in`.swatantra.focus.ui.components.StatusBadgePill
 import `in`.swatantra.focus.ui.components.WeeklyFocusChart
@@ -49,6 +51,10 @@ fun InsightsScreen(
     usageStatsEnabled: Boolean,
     topUsedAppsToday: List<ManagedAppInfo>,
     parkedThoughts: List<ParkedThought>,
+    todayFocusMinutes: Int = 0,
+    dailyGoalMinutes: Int = 120,
+    subjectFocusMinutes: Map<String, Int> = emptyMap(),
+    onCycleDailyGoal: () -> Unit = {},
     onRequestUsageStats: () -> Unit,
     onAddThought: (String) -> Unit,
     onResolveThought: (Long) -> Unit,
@@ -91,11 +97,62 @@ fun InsightsScreen(
             )
         }
 
+        // 1b. Daily Focus Goal Progress (Regain Parity)
+        SanctuaryCard(highlighted = todayFocusMinutes >= dailyGoalMinutes) {
+            val goalProgress = FocusSanctuaryStore.computeDailyGoalProgress(todayFocusMinutes, dailyGoalMinutes)
+            val pct = (goalProgress * 100f).toInt()
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("DAILY FOCUS GOAL", color = SwatantraColors.SafetyYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text("${todayFocusMinutes}m / ${dailyGoalMinutes}m  ($pct%)", color = SwatantraColors.CrispWhite, fontSize = 18.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+                }
+                Button(
+                    onClick = onCycleDailyGoal,
+                    modifier = Modifier.testTag("btn_cycle_daily_goal"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SwatantraColors.ElevatedTile,
+                        contentColor = SwatantraColors.SafetyYellow,
+                    ),
+                    border = BorderStroke(1.dp, SwatantraColors.SafetyYellow),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("${dailyGoalMinutes}m", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            GoalProgressBar(
+                progress = goalProgress,
+                fillColor = if (todayFocusMinutes >= dailyGoalMinutes) SwatantraColors.SafeMint else SwatantraColors.SafetyYellow,
+            )
+        }
+
         // 2. 7-Day Focus Trend Chart
         SanctuaryCard {
             Text("7-DAY DEEP WORK MOMENTUM", color = SwatantraColors.SafetyYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             Spacer(modifier = Modifier.height(10.dp))
             WeeklyFocusChart(days = weeklyFocusMinutes)
+        }
+
+        // 2b. Subject-Wise Focus Breakdown (Regain Parity)
+        SanctuaryCard {
+            Text("SUBJECT-WISE FOCUS BREAKDOWN", color = SwatantraColors.SafetyYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Spacer(modifier = Modifier.height(8.dp))
+            if (subjectFocusMinutes.isEmpty()) {
+                Text("Complete focus minutes to see subject-wise analytics here.", color = SwatantraColors.AshGray, fontSize = 12.sp)
+            } else {
+                val maxSubMins = (subjectFocusMinutes.values.maxOrNull() ?: 1).coerceAtLeast(1)
+                subjectFocusMinutes.entries.sortedByDescending { it.value }.take(6).forEach { (sub, mins) ->
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(sub, color = SwatantraColors.CrispWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${mins}m", color = SwatantraColors.SafetyYellow, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        GoalProgressBar(progress = mins.toFloat() / maxSubMins.toFloat(), heightDp = 6)
+                    }
+                }
+            }
         }
 
         // 3. Real Screen-Time Breakdown
